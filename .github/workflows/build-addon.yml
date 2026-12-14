@@ -1,0 +1,40 @@
+name: Build addon
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build addon ZIP
+        run: npm run bundle
+
+      - name: Upload installable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renta4-importer
+          path: renta4-importer.zip
+          if-no-files-found: error
+          retention-days: 30
