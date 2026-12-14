@@ -39,6 +39,7 @@ jobs:
         run: |
           entries="$(unzip -Z1 renta4-importer.zip)"
           echo "$entries"
+          echo "$entries" | grep -qx 'README.md'
           echo "$entries" | grep -qx 'manifest.json'
           echo "$entries" | grep -qx 'addon.js'
 

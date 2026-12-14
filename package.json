@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "bundle": "npm run build && zip -r renta4-importer.zip manifest.json dist"
+    "bundle": "npm run build && node bundle.mjs"
   },
   "dependencies": {
     "@e965/xlsx": "^0.20.3",
