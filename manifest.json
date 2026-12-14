@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "Review and import Renta 4 fund activity workbooks.",
   "license": "MIT",
-  "main": "dist/addon.js",
+  "main": "addon.js",
   "sdkVersion": "3.13.1",
   "minWealthfolioVersion": "3.13.1",
   "keywords": ["renta4", "funds", "activity-import"],
