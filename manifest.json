@@ -1,0 +1,37 @@
+{
+  "id": "renta4-importer",
+  "name": "Renta 4 Importer",
+  "version": "0.1.0",
+  "description": "Review and import Renta 4 fund activity workbooks.",
+  "license": "MIT",
+  "main": "dist/addon.js",
+  "sdkVersion": "3.13.1",
+  "minWealthfolioVersion": "3.13.1",
+  "keywords": ["renta4", "funds", "activity-import"],
+  "permissions": [
+    {
+      "category": "accounts",
+      "functions": ["getAll"],
+      "purpose": "Let you choose the Wealthfolio account for imported activities."
+    },
+    {
+      "category": "activities",
+      "functions": ["checkImport", "import"],
+      "purpose": "Preview duplicates and import the activities you approve."
+    }
+  ],
+  "contributes": {
+    "routes": [{ "id": "renta4-importer" }],
+    "links": {
+      "sidebar": [
+        {
+          "id": "renta4-importer",
+          "route": "renta4-importer",
+          "label": "Renta 4 Importer",
+          "icon": "upload",
+          "order": 200
+        }
+      ]
+    }
+  }
+}
