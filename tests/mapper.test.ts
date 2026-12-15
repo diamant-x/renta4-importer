@@ -115,6 +115,60 @@ describe('Renta 4 activity mapping', () => {
     );
   });
 
+  it('reconciles ordinary transfer-labelled operation rows by parsed direction', () => {
+    const result = mapToActivities({
+      operations: [
+        operation('buy-1', 'SAMPLE FUND ALPHA (EUR)', 'BUY', '2026-04-02', 2, 250),
+        operation('sell-1', 'SAMPLE FUND ALPHA (EUR)', 'SELL', '2026-04-04', 1, 125),
+      ],
+      cashMovements: [
+        cash('purchase-1', 'purchase', '2026-04-02', -250, 'SAMPLE FUND ALPHA (EUR)'),
+        cash('sale-1', 'sale', '2026-04-04', 125, 'SAMPLE FUND ALPHA (EUR)'),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups.map((group) => group.category)).toEqual(['BUY', 'SELL']);
+    expect(result.groups.every((group) => group.importable && !group.isDraft)).toBe(true);
+  });
+
+  it('does not broaden cash matching to unrelated operation labels', () => {
+    const result = mapToActivities({
+      operations: [{
+        ...operation('buy-1', 'SAMPLE FUND ALPHA (EUR)', 'BUY', '2026-04-02', 2, 250),
+        operationLabel: 'AJUSTE DE ENTRADA',
+      }],
+      cashMovements: [
+        cash('purchase-1', 'purchase', '2026-04-02', -250, 'SAMPLE FUND ALPHA (EUR)'),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups.find((group) => group.id === 'buy-1')?.isDraft).toBe(true);
+  });
+
+  it('distinguishes an EUR confirmation warning from a cash reconciliation warning', () => {
+    const result = mapToActivities({
+      operations: [{
+        ...operation('buy-1', 'SAMPLE FUND ALPHA', 'BUY', '2026-04-02', 2, 250),
+        currencyConfirmed: false,
+      }],
+      cashMovements: [
+        cash('purchase-1', 'purchase', '2026-04-02', -250, 'SAMPLE FUND ALPHA'),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    const buy = result.groups.find((group) => group.id === 'buy-1')!;
+    expect(buy.category).toBe('BUY currency review');
+    expect(buy.isDraft).toBe(true);
+    expect(buy.reviewReason).toContain('does not explicitly identify the fund currency as EUR');
+    expect(buy.reviewReason).not.toContain('no unique matching cash movement');
+  });
+
   it('keeps duplicate same-day candidates as separate drafts and blocks unmatched cash trades', () => {
     const result = mapToActivities({
       operations: [
@@ -157,6 +211,11 @@ describe('Renta 4 activity mapping', () => {
       false,
     );
     expect(result.groups.filter((group) => group.isDraft)).toHaveLength(3);
+    expect(result.groups.filter((group) =>
+      group.category.startsWith('Unresolved fund transfer')).every(
+        (group) => !group.importable,
+      ),
+    ).toBe(true);
   });
 
   it('does not double-count trade commission or treat a transfer entry as a cash subscription', () => {
@@ -209,5 +268,10 @@ describe('Renta 4 activity mapping', () => {
     });
     expect(result.groups.find((group) => group.id === 'switch-1')?.importable).toBe(false);
     expect(result.groups.some((group) => group.category === 'Fund conversion')).toBe(false);
+    expect(result.groups.filter((group) =>
+      group.category.startsWith('Unresolved fund transfer')).every(
+        (group) => !group.importable,
+      ),
+    ).toBe(true);
   });
 });

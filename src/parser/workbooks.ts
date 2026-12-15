@@ -150,6 +150,16 @@ function isBlankRow(row: Cell[]): boolean {
   return row.every((cell) => cell === '' || cell === null || cell === undefined);
 }
 
+function isStatementSummaryLabel(value: string): boolean {
+  const label = normalize(value);
+  return (
+    label === 'total' ||
+    label === 'totales' ||
+    label.startsWith('saldo anterior') ||
+    label.startsWith('saldo final')
+  );
+}
+
 function parseOperationDirection(label: string): 'BUY' | 'SELL' | undefined {
   const value = normalize(label);
   if (value.includes('entrada') || value.includes('suscripcion')) return 'BUY';
@@ -347,8 +357,15 @@ export function parseStatementWorkbook(buffer: ArrayBuffer): {
   for (let rowIndex = cashHeader.rowIndex + 1; rowIndex < cashSheet.length; rowIndex += 1) {
     const row = cashSheet[rowIndex] ?? [];
     if (isBlankRow(row)) continue;
-    const date = parseDate(row[cashDateColumn]);
     const amount = parseAmount(row[movementColumn]);
+    if (
+      ((amount === undefined && !cellText(row[movementColumn])) || amount === 0) &&
+      (isStatementSummaryLabel(cellText(row[cashDateColumn])) ||
+        isStatementSummaryLabel(cellText(row[conceptColumn])))
+    ) {
+      continue;
+    }
+    const date = parseDate(row[cashDateColumn]);
     if (!date || amount === undefined) {
       if (cellText(row[cashDateColumn]) || cellText(row[movementColumn])) {
         issues.push({

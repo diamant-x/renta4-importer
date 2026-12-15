@@ -136,6 +136,7 @@ function matchTransfers(
   transfers: FundTransfer[],
 ): {
   matches: Map<string, { transfer: FundTransfer; source: OperationRow; destination: OperationRow }>;
+  referencedOperationKeys: Set<string>;
 } {
   const transferCandidates = transfers.map((transfer) => ({
     transfer,
@@ -150,8 +151,12 @@ function matchTransfers(
     string,
     { transfer: FundTransfer; source: OperationRow; destination: OperationRow }
   >();
+  const referencedOperationKeys = new Set<string>();
 
   for (const candidate of transferCandidates) {
+    for (const operation of [...candidate.sources, ...candidate.destinations]) {
+      referencedOperationKeys.add(operation.key);
+    }
     const source = candidate.sources[0];
     const destination = candidate.destinations[0];
     const sourceOwners = transferCandidates.filter((entry) =>
@@ -173,18 +178,26 @@ function matchTransfers(
       });
     }
   }
-  return { matches };
+  return { matches, referencedOperationKeys };
 }
 
 function operationMatchesCash(
   operation: OperationRow,
   movement: CashMovement,
 ): boolean {
+  const label = normalize(operation.operationLabel);
+  const hasExplicitTradeLabel =
+    label.startsWith('suscripcion') || label.startsWith('reembolso');
+  const hasTransferLabel =
+    (operation.direction === 'BUY' && label.startsWith('t. entrada')) ||
+    (operation.direction === 'SELL' && label.startsWith('t. salida'));
+  const hasNoCharges = operation.commission === 0 && operation.withholding === 0;
   return (
+    (hasExplicitTradeLabel || (hasTransferLabel && hasNoCharges)) &&
     ((operation.direction === 'BUY' && movement.category === 'purchase' &&
-      movement.amount < 0 && normalize(operation.operationLabel).startsWith('suscripcion')) ||
+      movement.amount < 0) ||
       (operation.direction === 'SELL' && movement.category === 'sale' &&
-        movement.amount > 0 && normalize(operation.operationLabel).startsWith('reembolso'))) &&
+        movement.amount > 0)) &&
     !!movement.fundName &&
     normalize(operation.fundName) === normalize(movement.fundName) &&
     daysBetween(operation.date, movement.date) <= 3 &&
@@ -254,11 +267,11 @@ export function mapToActivities(input: {
     !cashMovements.some((movement) => operationMatchesCash(operation, movement)) &&
     operation.commission === 0 && operation.withholding === 0 &&
     operation.currencyConfirmed && !repeatedOperations.has(operation.key);
-  const transferMatches = matchTransfers(operations, transfers).matches;
+  const transferMatches = matchTransfers(operations, transfers);
   const convertedOperationKeys = new Set<string>();
 
   for (const transfer of transfers) {
-    const candidate = transferMatches.get(transfer.key);
+    const candidate = transferMatches.matches.get(transfer.key);
     const match = candidate && !repeatedTransfers.has(transfer.key) &&
       transferEligible(candidate.source) && transferEligible(candidate.destination)
       ? candidate : undefined;
@@ -334,23 +347,41 @@ export function mapToActivities(input: {
 
   for (const operation of remainingOperations) {
     const repeated = repeatedOperations.has(operation.key);
-    const isDraft = !matchedCash.has(operation.key) || !operation.currencyConfirmed;
+    const isReconciled = matchedCash.has(operation.key);
+    const isUnresolvedTransferLeg =
+      transferMatches.referencedOperationKeys.has(operation.key);
+    const isDraft =
+      isUnresolvedTransferLeg || !isReconciled || !operation.currencyConfirmed;
+    const reviewReason = repeated
+      ? 'Identical source operations have no transaction IDs; partial overlapping reports cannot be deduplicated safely.'
+      : isUnresolvedTransferLeg
+        ? 'This operation is associated with an incomplete or ambiguous fund transfer. Resolve the transfer before importing either leg.'
+      : [
+          !isReconciled
+            ? 'Complete operation data is available, but no unique matching cash movement was found in the statement. Verify the reconciliation before importing.'
+            : undefined,
+          !operation.currencyConfirmed
+            ? 'The operations workbook does not explicitly identify the fund currency as EUR. Verify the currency before importing.'
+            : undefined,
+        ].filter(Boolean).join(' ');
     groups.push(
       makeGroup(
         operation.key,
         operation.date,
-        isDraft ? `Unmatched ${operation.direction}` : operation.direction,
+        isUnresolvedTransferLeg
+          ? `Unresolved fund transfer ${operation.direction}`
+          : isDraft
+          ? !operation.currencyConfirmed
+            ? `${operation.direction} currency review`
+            : `Unreconciled ${operation.direction}`
+          : operation.direction,
         operation.fundName,
         [tradeActivity(operation, isDraft)],
         {
           amount: operation.grossAmount,
           isDraft,
-          importable: !repeated,
-          reviewReason: repeated
-            ? 'Identical source operations have no transaction IDs; partial overlapping reports cannot be deduplicated safely.'
-            : isDraft
-            ? 'The operation is unmatched or the fund currency is not explicit. Verify the activity and currency.'
-            : undefined,
+          importable: !repeated && !isUnresolvedTransferLeg,
+          reviewReason: reviewReason || undefined,
         },
       ),
     );
