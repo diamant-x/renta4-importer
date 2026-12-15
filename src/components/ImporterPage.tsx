@@ -14,6 +14,8 @@ interface ImporterPageProps {
   ctx: AddonContext;
 }
 
+type Stage = 'idle' | 'review' | 'importing' | 'done';
+
 function isExcelFile(file: File): boolean {
   return /\.(xls|xlsx)$/i.test(file.name);
 }
@@ -28,6 +30,7 @@ function formatAmount(amount?: number): string {
 }
 
 export function ImporterPage({ ctx }: ImporterPageProps) {
+  const [stage, setStage] = useState<Stage>('idle');
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [accountId, setAccountId] = useState('');
   const [operationsFile, setOperationsFile] = useState<File | null>(null);
@@ -38,6 +41,12 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [resultMessage, setResultMessage] = useState<string | null>(null);
+  const [importCounts, setImportCounts] = useState({
+    total: 0,
+    imported: 0,
+    skipped: 0,
+    duplicates: 0,
+  });
 
   useEffect(() => {
     let active = true;
@@ -49,6 +58,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
         setAccounts(eligible);
         const defaultAccount = eligible.find((account) => account.isDefault);
         if (defaultAccount) setAccountId(defaultAccount.id);
+        else if (eligible.length > 0) setAccountId(eligible[0].id);
       })
       .catch(() => {
         if (active) setError('Unable to load Wealthfolio accounts.');
@@ -123,6 +133,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
         ),
       );
       setValidated(null);
+      setStage('review');
     } catch (parseError) {
       setError(
         parseError instanceof Error
@@ -192,19 +203,30 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
       return;
     }
     setBusy(true);
+    setStage('importing');
     setError(null);
     setResultMessage(null);
     try {
       const result = await ctx.api.activities.import(importable);
       if (!result.summary.success) {
         setError('Wealthfolio reported that the import was not fully successful. Check the activity list before retrying.');
+        setStage('review');
+      } else {
+        setImportCounts({
+          total: result.summary.total,
+          imported: result.summary.imported,
+          skipped: result.summary.skipped,
+          duplicates: result.summary.duplicates,
+        });
+        setResultMessage(
+          `Imported ${result.summary.imported}; skipped ${result.summary.skipped}; duplicates ${result.summary.duplicates}.`,
+        );
+        setValidated(null);
+        setStage('done');
       }
-      setResultMessage(
-        `Imported ${result.summary.imported}; skipped ${result.summary.skipped}; duplicates ${result.summary.duplicates}.`,
-      );
-      setValidated(null);
     } catch {
       setError('Wealthfolio could not import these activities.');
+      setStage('review');
     } finally {
       setBusy(false);
     }
@@ -232,29 +254,42 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     setValidated(null);
   };
 
+  const reset = () => {
+    setStage('idle');
+    setOperationsFile(null);
+    setStatementFile(null);
+    setMapping(null);
+    setSelected(new Set());
+    setValidated(null);
+    setError(null);
+    setResultMessage(null);
+  };
+
   return (
     <main className="r4-page">
       <style>{styles}</style>
+      {stage === 'idle' && (
+        <div className="r4-centered">
       <header className="r4-header">
         <div>
           <p className="r4-eyebrow">Wealthfolio addon</p>
           <h1>Renta 4 Importer</h1>
           <p className="r4-lede">
-            Import activities from your fund operations and portfolio statement
-            workbooks.
+            Bring your Renta 4 fund activity into Wealthfolio. Both workbooks
+            are parsed locally and nothing is saved until you review it.
           </p>
         </div>
       </header>
 
-      <section className="r4-privacy" aria-label="Privacy information">
-        Workbooks are parsed locally in this addon. Personal account details and
-        report rows are not logged or sent to an external service.
-      </section>
-
       <section className="r4-card" aria-labelledby="upload-heading">
-        <h2 id="upload-heading">1. Select both workbooks</h2>
+        <div className="r4-card-heading">
+          <h2 id="upload-heading">Select both workbooks</h2>
+          <p>Choose the operations and portfolio statement exports from Renta 4.</p>
+        </div>
         <div className="r4-upload-grid">
           <label className="r4-file">
+            <span className="r4-upload-icon" aria-hidden="true">↑</span>
+            <strong>Operations workbook</strong>
             <span>Listado de Operaciones de Fondos de Inversión</span>
             <input
               type="file"
@@ -267,6 +302,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             <small>{operationsFile?.name ?? 'Choose .xls or .xlsx'}</small>
           </label>
           <label className="r4-file">
+            <span className="r4-upload-icon" aria-hidden="true">↑</span>
+            <strong>Statement workbook</strong>
             <span>Extracto de Patrimonio</span>
             <input
               type="file"
@@ -289,11 +326,45 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
         </button>
       </section>
 
-      {mapping && (
+      <section className="r4-card" aria-labelledby="steps-heading">
+        <div className="r4-card-heading">
+          <h2 id="steps-heading">How it works</h2>
+        </div>
+        <ol className="r4-steps">
+          {[
+            ['Upload', 'Select both Renta 4 workbook exports.'],
+            ['Review', 'Check activities and choose the destination account.'],
+            ['Validate', 'Wealthfolio checks symbols, duplicates, and conversions.'],
+            ['Import', 'Approved activities are created in Wealthfolio.'],
+          ].map(([title, text], index) => (
+            <li key={title}>
+              <span>{index + 1}</span>
+              <div>
+                <strong>{title}</strong>
+                <p>{text}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="r4-privacy" aria-label="Privacy information">
+        <strong>Privacy</strong>
+        <p>
+          Workbooks are parsed locally in this addon. Personal account details
+          and report rows are not logged or sent to an external service.
+        </p>
+      </section>
+        </div>
+      )}
+
+      {stage !== 'idle' && stage !== 'done' && mapping && (
         <section className="r4-card" aria-labelledby="review-heading">
           <div className="r4-section-heading">
             <div>
-              <h2 id="review-heading">2. Review activities</h2>
+              <h2 id="review-heading">
+                {stage === 'importing' ? 'Importing activities' : 'Review activities'}
+              </h2>
               <p>
                 {mapping.groups.length} rows found · {selected.size} groups
                 selected · {selectedActivityCount} activities
@@ -490,20 +561,33 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                 selectValidatedActivities(validated).length === 0
               }
             >
-              Import selected
+              {stage === 'importing' ? 'Importing…' : 'Import selected'}
             </button>
           </div>
         </section>
       )}
 
+      {stage === 'done' && (
+        <div className="r4-centered r4-done">
+          <h1>Import complete</h1>
+          <div className="r4-stat-grid">
+            <div><span>Total</span><strong>{importCounts.total}</strong></div>
+            <div><span>Imported</span><strong className="r4-stat-success">{importCounts.imported}</strong></div>
+            <div><span>Skipped</span><strong>{importCounts.skipped}</strong></div>
+            <div><span>Duplicates</span><strong>{importCounts.duplicates}</strong></div>
+          </div>
+          {resultMessage && (
+            <p className="r4-success" role="status">{resultMessage}</p>
+          )}
+          <button className="r4-button r4-secondary r4-reset" type="button" onClick={reset}>
+            Import another file
+          </button>
+        </div>
+      )}
+
       {error && (
         <p className="r4-alert" role="alert">
           {error}
-        </p>
-      )}
-      {resultMessage && (
-        <p className="r4-success" role="status">
-          {resultMessage}
         </p>
       )}
     </main>

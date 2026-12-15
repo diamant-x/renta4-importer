@@ -33,5 +33,10 @@
         }
       ]
     }
+  },
+  "hostDependencies": {
+    "@wealthfolio/addon-sdk": "^3.13.1",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
   }
 }
