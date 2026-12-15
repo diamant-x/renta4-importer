@@ -46,7 +46,10 @@ jobs:
       - name: Upload installable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: renta4-importer
-          path: renta4-importer.zip
+          name: renta4-importer-addon
+          path: |
+            dist/addon.js
+            dist/manifest.json
+            dist/README.md
           if-no-files-found: error
           retention-days: 30
