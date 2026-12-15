@@ -94,6 +94,7 @@ describe('Renta 4 workbook parsing', () => {
       date: '2026-02-06',
       amount: 120,
     });
+    expect(parsed.issues).toEqual([]);
   });
 
   it('rejects statements without an explicit euro label', () => {
@@ -114,6 +115,50 @@ describe('Renta 4 workbook parsing', () => {
     expect(() =>
       parseRenta4Workbooks(operationsWorkbook(), invalidStatement),
     ).toThrow('explicitly labelled in euros');
+  });
+
+  it('does not hide a nonzero movement on a malformed summary row', () => {
+    const invalidStatement = workbookBytes([
+      [
+        'Saldo en Divisa',
+        [
+          ['Datos en Euros'],
+          ['FECHA', 'CONCEPTO', 'MOVIMIENTOS'],
+          ['SALDO FINAL', '', 10],
+        ],
+      ],
+      [
+        'Trasp. Fondos',
+        [['FECHA', 'FONDO DESTINO', 'FONDO ORIGEN', 'IMPORTE']],
+      ],
+    ]);
+
+    const parsed = parseRenta4Workbooks(operationsWorkbook(), invalidStatement);
+    expect(parsed.issues.map((issue) => issue.category)).toContain(
+      'Incomplete cash movement',
+    );
+  });
+
+  it('does not hide a malformed non-empty movement on a summary row', () => {
+    const invalidStatement = workbookBytes([
+      [
+        'Saldo en Divisa',
+        [
+          ['Datos en Euros'],
+          ['FECHA', 'CONCEPTO', 'MOVIMIENTOS'],
+          ['SALDO FINAL', '', 'not-a-number'],
+        ],
+      ],
+      [
+        'Trasp. Fondos',
+        [['FECHA', 'FONDO DESTINO', 'FONDO ORIGEN', 'IMPORTE']],
+      ],
+    ]);
+
+    const parsed = parseRenta4Workbooks(operationsWorkbook(), invalidStatement);
+    expect(parsed.issues.map((issue) => issue.category)).toContain(
+      'Incomplete cash movement',
+    );
   });
 
   it('reads legacy .xls workbooks as well as .xlsx', () => {
