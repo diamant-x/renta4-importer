@@ -44,7 +44,9 @@ npm run build
 npm run bundle
 ```
 
-Every push to `main` runs the tests and builds `renta4-importer.zip`. Download the installable ZIP from the successful **Build addon** workflow run's **Artifacts** section in GitHub Actions. GitHub downloads the artifact as an outer archive; extract it to get `renta4-importer.zip`, then install that ZIP in Wealthfolio.
+`npm run bundle` creates `renta4-importer.zip` with `manifest.json`, `addon.js` and `README.md` at the archive root (no wrapping folder), and `manifest.json` sets `main` to `addon.js`.
+
+Every push to `main` runs the tests and builds `renta4-importer.zip`. Download `renta4-importer-addon` from the successful **Build addon** workflow run's **Artifacts** section in GitHub Actions. GitHub wraps the downloaded artifact as a ZIP with `manifest.json`, `addon.js`, and `README.md` at its root, so the downloaded archive can be selected directly in Wealthfolio. The local `renta4-importer.zip` is also built with that same root layout.
 
 Tests generate synthetic, anonymized workbooks. Never add broker exports, account-holder information, account codes, real balances, fund holdings, or transaction rows to the repository.
 

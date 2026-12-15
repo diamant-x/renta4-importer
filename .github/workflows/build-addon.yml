@@ -35,10 +35,21 @@ jobs:
       - name: Build addon ZIP
         run: npm run bundle
 
+      - name: Check ZIP layout
+        run: |
+          entries="$(unzip -Z1 renta4-importer.zip)"
+          echo "$entries"
+          echo "$entries" | grep -qx 'README.md'
+          echo "$entries" | grep -qx 'manifest.json'
+          echo "$entries" | grep -qx 'addon.js'
+
       - name: Upload installable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: renta4-importer
-          path: renta4-importer.zip
+          name: renta4-importer-addon
+          path: |
+            dist/addon.js
+            dist/manifest.json
+            dist/README.md
           if-no-files-found: error
           retention-days: 30
