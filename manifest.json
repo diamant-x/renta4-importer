@@ -28,7 +28,7 @@
           "id": "renta4-importer",
           "route": "renta4-importer",
           "label": "Renta 4 Importer",
-          "icon": "upload",
+          "icon": "files",
           "order": 200
         }
       ]
@@ -36,6 +36,7 @@
   },
   "hostDependencies": {
     "@wealthfolio/addon-sdk": "^3.13.1",
+    "@wealthfolio/ui": "^3.13.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   }

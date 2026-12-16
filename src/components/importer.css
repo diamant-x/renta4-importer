@@ -87,6 +87,12 @@
   border-color: hsl(var(--primary));
 }
 
+.r4-file-dragging {
+  background: hsl(var(--primary) / 0.08);
+  border-color: hsl(var(--primary));
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.2);
+}
+
 .r4-file strong {
   font-size: 1rem;
 }

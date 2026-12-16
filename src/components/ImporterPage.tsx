@@ -3,7 +3,30 @@ import type {
   ActivityImport,
   AddonContext,
 } from '@wealthfolio/addon-sdk';
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Icons,
+  Page,
+  PageContent,
+  PageHeader,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@wealthfolio/ui';
 import { useEffect, useMemo, useState } from 'react';
+import type { DragEvent } from 'react';
 import { mapToActivities } from '../parser/mapper';
 import { parseRenta4Workbooks } from '../parser/workbooks';
 import type { MappingResult, ReviewGroup } from '../parser/types';
@@ -41,6 +64,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [resultMessage, setResultMessage] = useState<string | null>(null);
+  const [dragging, setDragging] = useState<'operations' | 'statement' | null>(null);
   const [importCounts, setImportCounts] = useState({
     total: 0,
     imported: 0,
@@ -110,6 +134,15 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     setValidated(null);
     setSelected(new Set());
     setResultMessage(null);
+  };
+
+  const handleDrop = (
+    which: 'operations' | 'statement',
+    event: DragEvent<HTMLLabelElement>,
+  ) => {
+    event.preventDefault();
+    setDragging(null);
+    handleFiles(which, event.dataTransfer.files?.[0] ?? null);
   };
 
   const parseFiles = async () => {
@@ -266,119 +299,157 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   };
 
   return (
-    <main className="r4-page">
+    <Page className="r4-page">
       <style>{styles}</style>
       {stage === 'idle' && (
-        <div className="r4-centered">
-      <header className="r4-header">
-        <div>
-          <p className="r4-eyebrow">Wealthfolio addon</p>
-          <h1>Renta 4 Importer</h1>
-          <p className="r4-lede">
-            Bring your Renta 4 fund activity into Wealthfolio. Both workbooks
-            are parsed locally and nothing is saved until you review it.
-          </p>
-        </div>
-      </header>
+        <>
+          <PageHeader
+            heading="Renta 4 Importer"
+            text="Bring your Renta 4 fund activity into Wealthfolio"
+            dragRegion={false}
+          />
+          <PageContent>
+            <div className="r4-centered">
+              {error && (
+                <Alert variant="error" className="mb-4">
+                  <Icons.AlertCircle className="h-4 w-4" />
+                  <AlertTitle>Unable to continue</AlertTitle>
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
 
-      <section className="r4-card" aria-labelledby="upload-heading">
-        <div className="r4-card-heading">
-          <h2 id="upload-heading">Select both workbooks</h2>
-          <p>Choose the operations and portfolio statement exports from Renta 4.</p>
-        </div>
-        <div className="r4-upload-grid">
-          <label className="r4-file">
-            <span className="r4-upload-icon" aria-hidden="true">↑</span>
-            <strong>Operations workbook</strong>
-            <span>Listado de Operaciones de Fondos de Inversión</span>
-            <input
-              type="file"
-              accept=".xls,.xlsx"
-              disabled={busy}
-              onChange={(event) =>
-                handleFiles('operations', event.currentTarget.files?.[0] ?? null)
-              }
-            />
-            <small>{operationsFile?.name ?? 'Choose .xls or .xlsx'}</small>
-          </label>
-          <label className="r4-file">
-            <span className="r4-upload-icon" aria-hidden="true">↑</span>
-            <strong>Statement workbook</strong>
-            <span>Extracto de Patrimonio</span>
-            <input
-              type="file"
-              accept=".xls,.xlsx"
-              disabled={busy}
-              onChange={(event) =>
-                handleFiles('statement', event.currentTarget.files?.[0] ?? null)
-              }
-            />
-            <small>{statementFile?.name ?? 'Choose .xls or .xlsx'}</small>
-          </label>
-        </div>
-        <button
-          className="r4-button r4-primary"
-          type="button"
-          onClick={parseFiles}
-          disabled={busy || !operationsFile || !statementFile}
-        >
-          {busy ? 'Working…' : 'Parse workbooks'}
-        </button>
-      </section>
+              <Card className="mb-4">
+                <CardHeader>
+                  <CardTitle>Select both workbooks</CardTitle>
+                  <CardDescription>
+                    Choose the operations and portfolio statement exports from Renta 4.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="r4-upload-grid">
+                    <label
+                      className={`r4-file ${dragging === 'operations' ? 'r4-file-dragging' : ''}`}
+                      onDragEnter={(event) => {
+                        event.preventDefault();
+                        setDragging('operations');
+                      }}
+                      onDragOver={(event) => event.preventDefault()}
+                      onDragLeave={() => setDragging(null)}
+                      onDrop={(event) => handleDrop('operations', event)}
+                    >
+                      <Icons.UploadSimple className="h-10 w-10 text-muted-foreground mb-2" />
+                      <strong>Operations workbook</strong>
+                      <span>Listado de Operaciones de Fondos de Inversión</span>
+                      <input
+                        type="file"
+                        accept=".xls,.xlsx"
+                        disabled={busy}
+                        onChange={(event) =>
+                          handleFiles('operations', event.currentTarget.files?.[0] ?? null)
+                        }
+                      />
+                      <small>{operationsFile?.name ?? 'Drop or choose .xls / .xlsx'}</small>
+                    </label>
+                    <label
+                      className={`r4-file ${dragging === 'statement' ? 'r4-file-dragging' : ''}`}
+                      onDragEnter={(event) => {
+                        event.preventDefault();
+                        setDragging('statement');
+                      }}
+                      onDragOver={(event) => event.preventDefault()}
+                      onDragLeave={() => setDragging(null)}
+                      onDrop={(event) => handleDrop('statement', event)}
+                    >
+                      <Icons.UploadSimple className="h-10 w-10 text-muted-foreground mb-2" />
+                      <strong>Statement workbook</strong>
+                      <span>Extracto de Patrimonio</span>
+                      <input
+                        type="file"
+                        accept=".xls,.xlsx"
+                        disabled={busy}
+                        onChange={(event) =>
+                          handleFiles('statement', event.currentTarget.files?.[0] ?? null)
+                        }
+                      />
+                      <small>{statementFile?.name ?? 'Drop or choose .xls / .xlsx'}</small>
+                    </label>
+                  </div>
+                  <Button
+                    onClick={parseFiles}
+                    disabled={busy || !operationsFile || !statementFile}
+                  >
+                    {busy ? 'Working…' : 'Continue'}
+                  </Button>
+                </CardContent>
+              </Card>
 
-      <section className="r4-card" aria-labelledby="steps-heading">
-        <div className="r4-card-heading">
-          <h2 id="steps-heading">How it works</h2>
-        </div>
-        <ol className="r4-steps">
-          {[
-            ['Upload', 'Select both Renta 4 workbook exports.'],
-            ['Review', 'Check activities and choose the destination account.'],
-            ['Validate', 'Wealthfolio checks symbols, duplicates, and conversions.'],
-            ['Import', 'Approved activities are created in Wealthfolio.'],
-          ].map(([title, text], index) => (
-            <li key={title}>
-              <span>{index + 1}</span>
-              <div>
-                <strong>{title}</strong>
-                <p>{text}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </section>
+              <Card className="mb-4">
+                <CardHeader>
+                  <CardTitle>How it works</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <ol className="r4-steps">
+                    {[
+                      ['Upload', 'Select both Renta 4 workbook exports.'],
+                      ['Review', 'Check activities and choose the destination account.'],
+                      ['Validate', 'Wealthfolio checks symbols, duplicates, and conversions.'],
+                      ['Import', 'Approved activities are created in Wealthfolio.'],
+                    ].map(([title, text], index) => (
+                      <li key={title}>
+                        <span>{index + 1}</span>
+                        <div>
+                          <strong>{title}</strong>
+                          <p>{text}</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </CardContent>
+              </Card>
 
-      <section className="r4-privacy" aria-label="Privacy information">
-        <strong>Privacy</strong>
-        <p>
-          Workbooks are parsed locally in this addon. Personal account details
-          and report rows are not logged or sent to an external service.
-        </p>
-      </section>
-        </div>
+              <Alert>
+                <Icons.Info className="h-4 w-4" />
+                <AlertTitle>Privacy</AlertTitle>
+                <AlertDescription>
+                  Workbooks are parsed locally in this addon. Personal account details
+                  and report rows are not logged or sent to an external service.
+                </AlertDescription>
+              </Alert>
+            </div>
+          </PageContent>
+        </>
       )}
 
       {stage !== 'idle' && stage !== 'done' && mapping && (
-        <section className="r4-card" aria-labelledby="review-heading">
-          <div className="r4-section-heading">
-            <div>
-              <h2 id="review-heading">
-                {stage === 'importing' ? 'Importing activities' : 'Review activities'}
-              </h2>
-              <p>
-                {mapping.groups.length} rows found · {selected.size} groups
-                selected · {selectedActivityCount} activities
-              </p>
-            </div>
-            <button
-              className="r4-button r4-secondary"
-              type="button"
-              onClick={selectAllImportable}
-              disabled={busy}
-            >
-              Select ready
-            </button>
-          </div>
+        <>
+          <PageHeader
+            heading={stage === 'importing' ? 'Importing activities' : 'Review activities'}
+            text={`${mapping.groups.length} rows found · ${selected.size} groups selected · ${selectedActivityCount} activities`}
+            dragRegion={false}
+          />
+          <PageContent>
+            {error && (
+              <Alert variant="error" className="mb-4">
+                <Icons.AlertCircle className="h-4 w-4" />
+                <AlertTitle>Unable to continue</AlertTitle>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            <Card aria-labelledby="review-heading">
+              <CardHeader>
+                <div className="r4-section-heading">
+                  <div>
+                    <CardTitle id="review-heading">Review activities</CardTitle>
+                    <CardDescription>
+                      Confirm the destination account and selected activities.
+                    </CardDescription>
+                  </div>
+                  <Button variant="secondary" onClick={selectAllImportable} disabled={busy}>
+                    Select ready
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent>
 
           <label className="r4-account">
             <span>Destination account</span>
@@ -399,21 +470,20 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             </select>
           </label>
 
-          <div className="r4-table-wrap">
-            <table className="r4-table">
-              <thead>
-                <tr>
-                  <th scope="col">Include</th>
-                  <th scope="col">Date</th>
-                  <th scope="col">Activity</th>
-                  <th scope="col">Fund / asset symbol</th>
-                  <th scope="col">Units</th>
-                  <th scope="col">Unit price</th>
-                  <th scope="col">Amount</th>
-                  <th scope="col">Review</th>
-                </tr>
-              </thead>
-              <tbody>
+          <Table containerClassName="r4-table-wrap" className="r4-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Include</TableHead>
+                  <TableHead>Date</TableHead>
+                  <TableHead>Activity</TableHead>
+                  <TableHead>Fund / asset symbol</TableHead>
+                  <TableHead>Units</TableHead>
+                  <TableHead>Unit price</TableHead>
+                  <TableHead>Amount</TableHead>
+                  <TableHead>Review</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {mapping.groups.map((group) => {
                   const validationRows =
                     validated?.filter((row) =>
@@ -429,7 +499,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                     (row) => !row.isValid && !row.duplicateOfId && row.duplicateOfLineNumber == null,
                   );
                   return (
-                    <tr
+                    <TableRow
                       key={group.id}
                       className={
                         !group.importable
@@ -439,7 +509,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                             : ''
                       }
                     >
-                      <td>
+                      <TableCell>
                         <input
                           aria-label={`Include ${group.category} ${group.summary}`}
                           type="checkbox"
@@ -449,13 +519,13 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                             toggleGroup(group, event.currentTarget.checked)
                           }
                         />
-                      </td>
-                      <td>{group.date || '—'}</td>
-                      <td>
+                      </TableCell>
+                      <TableCell>{group.date || '—'}</TableCell>
+                      <TableCell>
                         <strong>{group.category}</strong>
                         <small className="r4-summary">{group.summary}</small>
-                      </td>
-                      <td>
+                      </TableCell>
+                      <TableCell>
                         {group.activities.length === 0 ? (
                           '—'
                         ) : (
@@ -484,8 +554,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                             ))}
                           </div>
                         )}
-                      </td>
-                      <td>
+                      </TableCell>
+                      <TableCell>
                         {group.activities
                           .map((activity) =>
                             activity.quantity === undefined
@@ -494,8 +564,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                           )
                           .filter(Boolean)
                           .join(' / ') || '—'}
-                      </td>
-                      <td>
+                      </TableCell>
+                      <TableCell>
                         {group.activities
                           .map((activity) =>
                             activity.unitPrice === undefined
@@ -504,31 +574,30 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                           )
                           .filter(Boolean)
                           .join(' / ') || '—'}
-                      </td>
-                      <td>{formatAmount(group.amount)}</td>
-                      <td>
+                      </TableCell>
+                      <TableCell>{formatAmount(group.amount)}</TableCell>
+                      <TableCell>
                         {!group.importable ? (
-                          <span>Review only</span>
+                          <Badge variant="secondary">Review only</Badge>
                         ) : duplicate ? (
-                          'Duplicate'
+                          <Badge variant="warning-subtle">Duplicate</Badge>
                         ) : invalid ? (
-                          'Invalid'
+                          <Badge variant="destructive-subtle">Invalid</Badge>
                         ) : group.isDraft ? (
-                          <span>Draft</span>
+                          <Badge variant="warning-subtle">Draft</Badge>
                         ) : (
-                          <span>Ready</span>
+                          <Badge variant="success-subtle">Ready</Badge>
                         )}
                         {group.reviewReason && <small className="r4-summary">{group.reviewReason}</small>}
                         {invalid && validationRows.flatMap((row) =>
                           Object.values(row.errors ?? {}).flat(),
                         ).map((message, index) => <small key={index} className="r4-summary">{message}</small>)}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+            </Table>
 
           <p className="r4-hint">
             Unmatched complete fund operations can be imported as DRAFT
@@ -543,17 +612,14 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             </p>
           )}
           <div className="r4-actions">
-            <button
-              className="r4-button r4-secondary"
-              type="button"
+            <Button
+              variant="secondary"
               onClick={validateSelected}
               disabled={busy || selectedActivityCount === 0}
             >
               Check selected
-            </button>
-            <button
-              className="r4-button r4-primary"
-              type="button"
+            </Button>
+            <Button
               onClick={importSelected}
               disabled={
                 busy ||
@@ -562,34 +628,45 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
               }
             >
               {stage === 'importing' ? 'Importing…' : 'Import selected'}
-            </button>
+            </Button>
           </div>
-        </section>
+              </CardContent>
+            </Card>
+          </PageContent>
+        </>
       )}
 
       {stage === 'done' && (
-        <div className="r4-centered r4-done">
-          <h1>Import complete</h1>
-          <div className="r4-stat-grid">
-            <div><span>Total</span><strong>{importCounts.total}</strong></div>
-            <div><span>Imported</span><strong className="r4-stat-success">{importCounts.imported}</strong></div>
-            <div><span>Skipped</span><strong>{importCounts.skipped}</strong></div>
-            <div><span>Duplicates</span><strong>{importCounts.duplicates}</strong></div>
-          </div>
-          {resultMessage && (
-            <p className="r4-success" role="status">{resultMessage}</p>
-          )}
-          <button className="r4-button r4-secondary r4-reset" type="button" onClick={reset}>
-            Import another file
-          </button>
-        </div>
+        <>
+          <PageHeader heading="Import complete" dragRegion={false} />
+          <PageContent>
+            <div className="r4-centered r4-done">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Import summary</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <div className="r4-stat-grid">
+                    <div><span>Total</span><strong>{importCounts.total}</strong></div>
+                    <div><span>Imported</span><strong className="r4-stat-success">{importCounts.imported}</strong></div>
+                    <div><span>Skipped</span><strong>{importCounts.skipped}</strong></div>
+                    <div><span>Duplicates</span><strong>{importCounts.duplicates}</strong></div>
+                  </div>
+                  {resultMessage && (
+                    <Alert variant="success" role="status" className="mb-4">
+                      <Icons.CheckCircle className="h-4 w-4" />
+                      <AlertDescription>{resultMessage}</AlertDescription>
+                    </Alert>
+                  )}
+                  <Button variant="secondary" className="w-full" onClick={reset}>
+                    Import another file
+                  </Button>
+                </CardContent>
+              </Card>
+            </div>
+          </PageContent>
+        </>
       )}
-
-      {error && (
-        <p className="r4-alert" role="alert">
-          {error}
-        </p>
-      )}
-    </main>
+    </Page>
   );
 }
