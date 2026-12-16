@@ -3,6 +3,7 @@ import { defineConfig } from 'vite';
 
 const hostProvidedDependencies = [
   '@wealthfolio/addon-sdk',
+  '@wealthfolio/ui',
   'react',
   'react-dom',
   'react/jsx-runtime',
