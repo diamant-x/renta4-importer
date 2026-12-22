@@ -27,6 +27,7 @@ import {
 } from '@wealthfolio/ui';
 import { useEffect, useMemo, useState } from 'react';
 import type { DragEvent } from 'react';
+import { buildInfo } from '../build-info';
 import { mapToActivities } from '../parser/mapper';
 import { parseRenta4Workbooks } from '../parser/workbooks';
 import type { MappingResult, ReviewGroup } from '../parser/types';
@@ -53,6 +54,92 @@ function formatAmount(amount?: number): string {
         style: 'currency',
         currency: 'EUR',
       }).format(amount);
+}
+
+function DiagnosticsPanel({ mapping }: { mapping?: MappingResult }) {
+  const buildRows = [
+    ['Version', buildInfo.version],
+    ['Source revision', buildInfo.sourceRevision],
+    ['Built', buildInfo.buildTimestamp],
+    ['Build ID', buildInfo.buildId],
+  ];
+  const parserRows = mapping
+    ? [
+        ['Operations', mapping.diagnostics.parser.operations],
+        ['Transfer out', mapping.diagnostics.parser.transferOut],
+        ['Transfer in', mapping.diagnostics.parser.transferIn],
+        ['Cash buys', mapping.diagnostics.parser.cashBuys],
+        ['Cash sells', mapping.diagnostics.parser.cashSells],
+        ['Cash movements', mapping.diagnostics.parser.cashMovements],
+        ['Statement transfers', mapping.diagnostics.parser.statementTransfers],
+        ['Parser issues', mapping.diagnostics.parser.issues],
+      ]
+    : [];
+  const mapperRows = mapping
+    ? [
+        ['Conversion matches', mapping.diagnostics.mapper.conversionMatches],
+        ['Conversion activities', mapping.diagnostics.mapper.conversionActivities],
+        [
+          'Unmatched transfer operations',
+          mapping.diagnostics.mapper.unmatchedTransferOperations,
+        ],
+        ['Matched cash trades', mapping.diagnostics.mapper.matchedCashTrades],
+        ['Unmatched cash trades', mapping.diagnostics.mapper.unmatchedCashTrades],
+        [
+          'Unmatched fund cash movements',
+          mapping.diagnostics.mapper.unmatchedCashMovements,
+        ],
+        ['Ready groups', mapping.diagnostics.mapper.readyGroups],
+        ['Draft groups', mapping.diagnostics.mapper.draftGroups],
+        ['Review groups', mapping.diagnostics.mapper.reviewGroups],
+        ['Activities', mapping.diagnostics.mapper.activities],
+      ]
+    : [];
+
+  return (
+    <details className="r4-diagnostics">
+      <summary>Build and import diagnostics</summary>
+      <div className="r4-diagnostics-grid">
+        <section>
+          <h3>Running addon</h3>
+          <dl>
+            {buildRows.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd><code>{value}</code></dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+        {mapping && (
+          <>
+            <section>
+              <h3>Parser</h3>
+              <dl>
+                {parserRows.map(([label, value]) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+            <section>
+              <h3>Mapper</h3>
+              <dl>
+                {mapperRows.map(([label, value]) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          </>
+        )}
+      </div>
+    </details>
+  );
 }
 
 export function ImporterPage({ ctx }: ImporterPageProps) {
@@ -112,6 +199,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     setMapping((current) =>
       current
         ? {
+            ...current,
             groups: current.groups.map((group) => ({
               ...group,
               activities: group.activities.map((activity) =>
@@ -420,6 +508,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                   and report rows are not logged or sent to an external service.
                 </AlertDescription>
               </Alert>
+              <DiagnosticsPanel />
             </div>
           </PageContent>
         </>
@@ -440,6 +529,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
             )}
+            <DiagnosticsPanel mapping={mapping} />
             <Card aria-labelledby="review-heading">
               <CardHeader>
                 <div className="r4-section-heading">

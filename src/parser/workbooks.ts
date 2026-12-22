@@ -4,6 +4,7 @@ import type {
   FundTransfer,
   OperationKind,
   OperationRow,
+  ParserDiagnostics,
   WorkbookIssue,
 } from './types';
 
@@ -486,5 +487,24 @@ export function parseRenta4Workbooks(
 ) {
   const statement = parseStatementWorkbook(statementBuffer);
   const operations = parseOperationsWorkbook(operationsBuffer, true);
-  return { ...operations, ...statement, issues: [...operations.issues, ...statement.issues] };
+  const issues = [...operations.issues, ...statement.issues];
+  const parserDiagnostics: ParserDiagnostics = {
+    operations: operations.operations.length,
+    transferOut: operations.operations.filter(
+      (operation) => operation.kind === 'TRANSFER_OUT',
+    ).length,
+    transferIn: operations.operations.filter(
+      (operation) => operation.kind === 'TRANSFER_IN',
+    ).length,
+    cashBuys: operations.operations.filter(
+      (operation) => operation.kind === 'CASH_BUY',
+    ).length,
+    cashSells: operations.operations.filter(
+      (operation) => operation.kind === 'CASH_SELL',
+    ).length,
+    cashMovements: statement.cashMovements.length,
+    statementTransfers: statement.transfers.length,
+    issues: issues.length,
+  };
+  return { ...operations, ...statement, issues, parserDiagnostics };
 }

@@ -17,6 +17,36 @@ export interface ReviewGroup {
 
 export interface MappingResult {
   groups: ReviewGroup[];
+  diagnostics: MappingDiagnostics;
+}
+
+export interface ParserDiagnostics {
+  operations: number;
+  transferOut: number;
+  transferIn: number;
+  cashBuys: number;
+  cashSells: number;
+  cashMovements: number;
+  statementTransfers: number;
+  issues: number;
+}
+
+export interface MapperDiagnostics {
+  conversionMatches: number;
+  conversionActivities: number;
+  unmatchedTransferOperations: number;
+  matchedCashTrades: number;
+  unmatchedCashTrades: number;
+  unmatchedCashMovements: number;
+  readyGroups: number;
+  draftGroups: number;
+  reviewGroups: number;
+  activities: number;
+}
+
+export interface MappingDiagnostics {
+  parser: ParserDiagnostics;
+  mapper: MapperDiagnostics;
 }
 
 export interface OperationRow {

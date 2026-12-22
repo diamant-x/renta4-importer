@@ -43,10 +43,14 @@ jobs:
           echo "$entries" | grep -qx 'manifest.json'
           echo "$entries" | grep -qx 'addon.js'
 
+      - name: Report verified artifact identity
+        run: |
+          node -e "const fs=require('fs'); const crypto=require('crypto'); const manifest=JSON.parse(fs.readFileSync('dist/manifest.json')); for (const file of ['dist/addon.js','dist/manifest.json','dist/README.md']) console.log(file, crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')); console.log(JSON.stringify(manifest.build,null,2));"
+
       - name: Upload installable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: renta4-importer-addon
+          name: renta4-importer-addon-${{ github.sha }}
           path: |
             dist/addon.js
             dist/manifest.json
