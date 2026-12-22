@@ -4,26 +4,28 @@ A Wealthfolio addon that parses the Renta 4 **Listado de Operaciones de Fondos d
 
 ## What the workbooks provide
 
-The operations workbook has an `Operaciones` sheet. Fund names appear in section rows; dated operations include operation type, participations (units), gross amount, commission, withholding and status. Prices are not a separate field, so the addon derives unit price as gross amount divided by the reported units. Fund identifiers such as ISIN are not included.
+The operations workbook has an `Operaciones` sheet. Fund names appear in section rows; dated operations include operation type, participations (units), gross and net amounts, commission, withholding and status. The importer classifies `SUSCRIPCIÓN` and `REEMBOLSO` as cash trades and `T. ENTRADA` / `T. SALIDA` as transfer legs. Prices are not a separate field, so the addon derives a cash-trade unit price from gross amount divided by the reported units. Fund identifiers such as ISIN are not included.
 
 The statement has six sheets. The importer uses:
 
 - `Saldo en Divisa`: dated EUR cash movements, including deposits, withdrawals, fund purchase/sale amounts, custody fees, custody VAT, and withholding.
 - `Trasp. Fondos`: dated source/destination fund names and transfer amount. This sheet has no quantities.
 
-Other sheets contain totals, holdings or transfers still in flight and are not treated as transaction rows. Opening and closing balances are ignored. Dates are day-first `DD/MM/YYYY` or Excel dates. The statement must identify its amounts as EUR; operation gross currency and euro amounts must agree, and only validated operations with reported charges are accepted. Fund sections without an explicit EUR share-class label remain drafts for currency review. Reported unit precision is retained; derived unit prices are rounded to ten decimal places and are not broker-reported execution prices.
+Other sheets contain totals, holdings or transfers still in flight and are not treated as transaction rows. `SALDO ANTERIOR`, `SALDO FINAL`, and `ASIENTO DE APERTURA` are ignored because the importer assumes the preceding complete history is already present; an opening-balance row is not converted into a deposit. Dates are day-first `DD/MM/YYYY` or Excel dates. The statement must identify the report as EUR; that account/report label establishes EUR currency even when an individual fund name has no `(EUR)` suffix. Operation gross-currency and gross-euro amounts must still agree, and only validated operations with reported charges are accepted. Reported unit precision is retained; derived cash-trade unit prices are rounded to ten decimal places and are not broker-reported execution prices.
 
 ## Mapping and review safeguards
 
 - Deposits and withdrawals map from signed cash movements.
 - BUY/SELL trades require reported operation units and gross amount. The addon uses operation amount divided by units for the execution price.
-- A fund transfer becomes a paired Wealthfolio `ADJUSTMENT` conversion only when one outgoing and one incoming transfer operation uniquely match its funds and amount (within EUR 0.02). The incoming operation must be on the transfer date and the outgoing operation on or up to seven calendar days before it; both need confirmed EUR fund labels and no operation charges. Wealthfolio requires a single date for both legs, so both use the transfer completion date, not necessarily the actual outgoing execution date. Paired rows share a `sourceGroupId`.
+- A fund transfer first requires one exact incoming anchor: transfer-in classification, destination fund, arrival date, and reported destination amount. Eligible outgoing operations are then assigned globally one-to-one for the same source fund within the preceding seven calendar days. Repeated rows remain distinct, and source-amount differences are review evidence/tie-breakers rather than rejection criteria. Deterministic tie-breaking uses date distance, amount difference, and source/transfer row references.
+- Wealthfolio requires both conversion legs to use the same account and date. Each matched transfer therefore creates two `ADJUSTMENT` rows (`CONVERSION_OUT` and `CONVERSION_IN`) on the destination/arrival date, sharing a `sourceGroupId`, currency, and zero fees/taxes. No unit price or cash amount is generated. The original source and destination dates, operation labels, amounts, quantities, rows, amount difference, and matching confidence remain in addon metadata and the review table.
+- Unmatched or ambiguous transfer operations remain review-only and are never reclassified as cash BUY/SELL trades. Conversion pairs are all-or-nothing: duplicate or invalid validation of either leg prevents both legs from being imported.
 - Complete operation trades not uniquely matched to a cash movement or transfer remain available as Wealthfolio drafts for correction. Statement-only fund purchase/sale movements that lack a unique operation record are review-only; they are never converted into placeholder trades.
-- Multiple same-day rows remain distinct. If a match has multiple candidates, the addon does not merge or guess. Indistinguishable repeated source rows are review-only: without a broker transaction ID they cannot be reliably deduplicated across overlapping partial reports.
+- Multiple same-day cash rows remain distinct. Ambiguous cash matches are review-only. Repeated fund-transfer rows participate in deterministic one-to-one matching and are not rejected merely because their values repeat.
 - Custody fees and associated VAT are separate `FEE` rows; cash withholding is a `TAX` row. Operation commissions are attached as the trade fee and not added again. Withholding without a corresponding cash row is review-only.
 - Unrecognized dated cash movements and incomplete fund transfers are shown for review but cannot be imported as activities.
 - Generated Renta 4 asset symbols are deterministic from the fund name and editable during review. Editing a fund symbol updates all rows for that fund in the current upload. Map these to your existing Wealthfolio assets where appropriate; otherwise they create separate manual-price assets. No ISIN is inferred.
-- The addon asks Wealthfolio to check for duplicates before import and omits detected duplicates. Its source IDs are generated from reported values, not broker-issued transaction IDs. Changes or corrections to source values may look like new transactions; always review overlapping reports.
+- The addon asks Wealthfolio to check for duplicates before import and omits detected duplicates. Its occurrence-qualified source IDs are generated from reported rows, not broker-issued transaction IDs. Changes or corrections to source values may look like new transactions; always review overlapping reports.
 
 ## Use
 
@@ -33,7 +35,7 @@ Other sheets contain totals, holdings or transfers still in flight and are not t
 4. Review the parsed rows, set a destination account, and correct generated fund symbols if needed.
 5. Select **Check selected** to validate and surface duplicates, then choose **Import selected**.
 
-Ambiguous complete operations are initially deselected and can be explicitly selected for import as DRAFT for later review; Wealthfolio's import API does not expose a separate `needsReview` flag. Drafts must not be treated as confirmed trades. Rows without the units or price information needed for a valid trade cannot be imported as trades.
+Ambiguous complete cash operations are initially deselected and can be explicitly selected for import as DRAFT for later review; Wealthfolio's import API does not expose a separate `needsReview` flag. Drafts must not be treated as confirmed trades. Unmatched transfer rows and rows without the units or price information needed for a valid trade cannot be imported as trades.
 
 ## Development
 

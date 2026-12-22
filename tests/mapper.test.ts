@@ -20,8 +20,10 @@ function operation(
     fundName,
     currencyConfirmed: true,
     direction,
+    kind: direction === 'BUY' ? 'TRANSFER_IN' : 'TRANSFER_OUT',
     operationLabel: direction === 'BUY' ? 'T. ENTRADA (I)' : 'T. SALIDA (I)',
     quantity,
+    currencyGrossAmount: grossAmount,
     grossAmount,
     commission: 0,
     withholding: 0,
@@ -57,15 +59,15 @@ function transfer(
 }
 
 describe('Renta 4 activity mapping', () => {
-  it('creates a paired conversion only when both operation legs uniquely match', () => {
+  it('creates a same-arrival-date conversion and retains both original dates in metadata', () => {
     const result = mapToActivities({
       operations: [
-        operation('sell-1', 'SAMPLE FUND ALPHA', 'SELL', '2026-03-01', 4, 400),
-        operation('buy-1', 'SAMPLE FUND BETA', 'BUY', '2026-03-02', 8, 400),
+        operation('sell-1', 'SAMPLE FUND ALPHA', 'SELL', '2026-03-01', 4, 1000),
+        operation('buy-1', 'SAMPLE FUND BETA', 'BUY', '2026-03-03', 8, 399.7),
       ],
       cashMovements: [],
       transfers: [
-        transfer('switch-1', 'SAMPLE FUND ALPHA', 'SAMPLE FUND BETA', '2026-03-02', 400),
+        transfer('switch-1', 'SAMPLE FUND ALPHA', 'SAMPLE FUND BETA', '2026-03-03', 399.7),
       ],
       issues: [],
     });
@@ -82,16 +84,41 @@ describe('Renta 4 activity mapping', () => {
       4,
       8,
     ]);
+    expect(conversion.activities.map((activity) => activity.date)).toEqual([
+      '2026-03-03',
+      '2026-03-03',
+    ]);
+    expect(conversion.activities.every(
+      (activity) =>
+        activity.amount === undefined &&
+        activity.unitPrice === undefined &&
+        activity.fee === 0 &&
+        activity.tax === 0,
+    )).toBe(true);
     expect(conversion.activities[0]?.sourceGroupId).toBe(
       conversion.activities[1]?.sourceGroupId,
     );
+    expect(conversion.activities[0]?.metadata).toMatchObject({
+      transfer: {
+        sourceOperationDate: '2026-03-01',
+        destinationOperationDate: '2026-03-03',
+        sourceGrossAmount: 1000,
+        destinationGrossAmount: 399.7,
+        amountDifference: -600.3,
+        matchingWindowDays: 7,
+      },
+    });
     expect(result.groups).toHaveLength(1);
   });
 
   it('derives price from reported units and amount and maps cash charges separately', () => {
     const result = mapToActivities({
       operations: [
-        { ...operation('buy-1', 'SAMPLE FUND ALPHA', 'BUY', '2026-04-02', 2, 250), operationLabel: 'SUSCRIPCIÓN' },
+        {
+          ...operation('buy-1', 'SAMPLE FUND ALPHA', 'BUY', '2026-04-02', 2, 250),
+          kind: 'CASH_BUY',
+          operationLabel: 'SUSCRIPCIÓN',
+        },
       ],
       cashMovements: [
         cash('purchase-1', 'purchase', '2026-04-02', -250, 'SAMPLE FUND ALPHA'),
@@ -102,6 +129,7 @@ describe('Renta 4 activity mapping', () => {
       transfers: [],
       issues: [],
     });
+
     const buy = result.groups.find((group) => group.category === 'BUY')!;
     expect(buy.activities[0]).toMatchObject({
       quantity: 2,
@@ -115,12 +143,47 @@ describe('Renta 4 activity mapping', () => {
     );
   });
 
-  it('keeps duplicate same-day candidates as separate drafts and blocks unmatched cash trades', () => {
-    const result = mapToActivities({
+  it('accepts a transfer source exactly seven days before arrival but not eight days', () => {
+    const atLimit = mapToActivities({
       operations: [
-        operation('buy-a', 'SAMPLE FUND ALPHA', 'BUY', '2026-05-02', 2, 200),
-        operation('buy-b', 'SAMPLE FUND ALPHA', 'BUY', '2026-05-02', 2, 200),
+        operation('sell-1', 'SAMPLE FUND ALPHA', 'SELL', '2026-03-01', 2, 200),
+        operation('buy-1', 'SAMPLE FUND BETA', 'BUY', '2026-03-08', 4, 200),
       ],
+      cashMovements: [],
+      transfers: [
+        transfer('switch-1', 'SAMPLE FUND ALPHA', 'SAMPLE FUND BETA', '2026-03-08', 200),
+      ],
+      issues: [],
+    });
+    const outsideLimit = mapToActivities({
+      operations: [
+        operation('sell-1', 'SAMPLE FUND ALPHA', 'SELL', '2026-03-01', 2, 200),
+        operation('buy-1', 'SAMPLE FUND BETA', 'BUY', '2026-03-09', 4, 200),
+      ],
+      cashMovements: [],
+      transfers: [
+        transfer('switch-2', 'SAMPLE FUND ALPHA', 'SAMPLE FUND BETA', '2026-03-09', 200),
+      ],
+      issues: [],
+    });
+
+    expect(atLimit.groups.some((group) => group.category === 'Fund conversion')).toBe(true);
+    expect(outsideLimit.groups.some((group) => group.category === 'Fund conversion')).toBe(false);
+  });
+
+  it('keeps duplicate same-day candidates as separate drafts and blocks unmatched cash trades', () => {
+    const buyA = {
+      ...operation('operation-abc-1', 'SAMPLE FUND ALPHA', 'BUY', '2026-05-02', 2, 200),
+      kind: 'CASH_BUY' as const,
+      operationLabel: 'SUSCRIPCIÓN',
+    };
+    const buyB = {
+      ...operation('operation-abc-2', 'SAMPLE FUND ALPHA', 'BUY', '2026-05-02', 2, 200),
+      kind: 'CASH_BUY' as const,
+      operationLabel: 'SUSCRIPCIÓN',
+    };
+    const result = mapToActivities({
+      operations: [buyA, buyB],
       cashMovements: [
         cash('purchase-a', 'purchase', '2026-05-02', -200, 'SAMPLE FUND ALPHA'),
       ],
@@ -131,17 +194,130 @@ describe('Renta 4 activity mapping', () => {
     expect(result.groups.filter((group) => group.isDraft)).toHaveLength(2);
     expect(result.groups.filter((group) => group.category === 'Unmatched fund cash movement'))
       .toHaveLength(1);
-    expect(result.groups.every((group) => group.id !== 'buy-a' || group.importable)).toBe(
-      true,
-    );
+    expect(result.groups.filter((group) => group.category === 'Unmatched BUY'))
+      .toHaveLength(2);
+    expect(result.groups.every((group) => !group.importable)).toBe(true);
   });
 
-  it('does not make up quantities when a transfer leg is ambiguous', () => {
+  it('globally assigns identical outgoing operations to distinct transfers', () => {
     const result = mapToActivities({
       operations: [
         operation('sell-a', 'SAMPLE FUND ALPHA', 'SELL', '2026-06-02', 2, 200),
         operation('sell-b', 'SAMPLE FUND ALPHA', 'SELL', '2026-06-02', 2, 200),
         operation('buy-a', 'SAMPLE FUND BETA', 'BUY', '2026-06-02', 4, 200),
+        operation('buy-b', 'SAMPLE FUND GAMMA', 'BUY', '2026-06-02', 5, 200),
+      ],
+      cashMovements: [],
+      transfers: [
+        transfer('switch-1', 'SAMPLE FUND ALPHA', 'SAMPLE FUND BETA', '2026-06-02', 200),
+        transfer('switch-2', 'SAMPLE FUND ALPHA', 'SAMPLE FUND GAMMA', '2026-06-02', 200),
+      ],
+      issues: [],
+    });
+
+    const conversions = result.groups.filter(
+      (group) => group.category === 'Fund conversion',
+    );
+    expect(conversions).toHaveLength(2);
+    expect(conversions.flatMap((group) => group.activities)).toHaveLength(4);
+    expect(new Set(
+      conversions.map(
+        (group) => group.activities.find(
+          (activity) => activity.subtype === 'CONVERSION_OUT',
+        )?.sourceRecordId,
+      ),
+    ).size).toBe(2);
+    expect(conversions.every((group) =>
+      group.activities.every((activity) => activity.metadata?.transfer),
+    )).toBe(true);
+  });
+
+  it('maps a synthetic 568-operation report without reusing repeated transfer rows', () => {
+    const transferCount = 265;
+    const cashTradeCount = 38;
+    const feeCount = 22;
+    const sourceOperations = Array.from({ length: transferCount }, (_, index) =>
+      operation(`source-${index}`, 'SAMPLE SOURCE FUND', 'SELL', '2026-07-01', 1, 200),
+    );
+    const destinationOperations = Array.from({ length: transferCount }, (_, index) =>
+      operation(
+        `destination-${index}`,
+        `SAMPLE DESTINATION FUND ${index}`,
+        'BUY',
+        '2026-07-02',
+        2,
+        200,
+      ),
+    );
+    const transfers = Array.from({ length: transferCount }, (_, index) =>
+      transfer(
+        `switch-${index}`,
+        'SAMPLE SOURCE FUND',
+        `SAMPLE DESTINATION FUND ${index}`,
+        '2026-07-02',
+        200,
+      ),
+    );
+    const cashOperations = Array.from({ length: cashTradeCount }, (_, index) => ({
+      ...operation(
+        `cash-buy-${index}`,
+        `SAMPLE CASH FUND ${index}`,
+        'BUY',
+        '2026-07-03',
+        1,
+        index + 1,
+      ),
+      kind: 'CASH_BUY' as const,
+      operationLabel: 'SUSCRIPCIÓN',
+    }));
+    const cashMovements = [
+      ...Array.from({ length: cashTradeCount }, (_, index) =>
+        cash(
+          `purchase-${index}`,
+          'purchase',
+          '2026-07-03',
+          -(index + 1),
+          `SAMPLE CASH FUND ${index}`,
+        ),
+      ),
+      ...Array.from({ length: feeCount }, (_, index) =>
+        cash(`fee-${index}`, 'fee', '2026-07-04', -(index + 1)),
+      ),
+    ];
+
+    const result = mapToActivities({
+      operations: [
+        ...sourceOperations,
+        ...destinationOperations,
+        ...cashOperations,
+      ],
+      cashMovements,
+      transfers,
+      issues: [],
+    });
+    const conversions = result.groups.filter(
+      (group) => group.category === 'Fund conversion',
+    );
+    const importedConversionLegs = conversions.flatMap((group) => group.activities);
+
+    expect(conversions).toHaveLength(transferCount);
+    expect(importedConversionLegs).toHaveLength(transferCount * 2);
+    expect(new Set(importedConversionLegs.map((activity) =>
+      activity.sourceRecordId,
+    )).size).toBe(transferCount * 2);
+    expect(result.groups.filter((group) => group.category === 'BUY')).toHaveLength(
+      cashTradeCount,
+    );
+    expect(result.groups.filter((group) => group.category === 'FEE')).toHaveLength(
+      feeCount,
+    );
+  }, 15_000);
+
+  it('requires a unique exact destination anchor and leaves a missing leg review-only', () => {
+    const result = mapToActivities({
+      operations: [
+        operation('sell-a', 'SAMPLE FUND ALPHA', 'SELL', '2026-06-02', 2, 200),
+        operation('buy-a', 'SAMPLE FUND BETA', 'BUY', '2026-06-02', 4, 199.99),
       ],
       cashMovements: [],
       transfers: [
@@ -153,16 +329,35 @@ describe('Renta 4 activity mapping', () => {
     const unresolved = result.groups.find((group) => group.id === 'switch-1')!;
     expect(unresolved.importable).toBe(false);
     expect(unresolved.activities).toHaveLength(0);
-    expect(result.groups.some((group) => group.category === 'Fund conversion')).toBe(
-      false,
-    );
-    expect(result.groups.filter((group) => group.isDraft)).toHaveLength(3);
+    expect(unresolved.reviewReason).toContain('destination fund');
+    expect(result.groups.some((group) => group.category === 'Fund conversion')).toBe(false);
+  });
+
+  it('rejects an ambiguous destination even when source matching is otherwise complete', () => {
+    const result = mapToActivities({
+      operations: [
+        operation('sell-a', 'SAMPLE FUND ALPHA', 'SELL', '2026-06-02', 2, 200),
+        operation('buy-a', 'SAMPLE FUND BETA', 'BUY', '2026-06-02', 4, 200),
+        operation('buy-b', 'SAMPLE FUND BETA', 'BUY', '2026-06-02', 4, 200),
+      ],
+      cashMovements: [],
+      transfers: [
+        transfer('switch-1', 'SAMPLE FUND ALPHA', 'SAMPLE FUND BETA', '2026-06-02', 200),
+      ],
+      issues: [],
+    });
+
+    expect(result.groups.find((group) => group.id === 'switch-1')?.reviewReason)
+      .toContain('multiple exact incoming');
+    expect(result.groups.some((group) => group.category === 'Fund conversion')).toBe(false);
   });
 
   it('does not double-count trade commission or treat a transfer entry as a cash subscription', () => {
     const result = mapToActivities({
       operations: [{
         ...operation('buy-a', 'SAMPLE FUND ALPHA', 'BUY', '2025-01-03', 5, 250),
+        kind: 'CASH_BUY',
+        operationLabel: 'SUSCRIPCIÓN',
         commission: 2,
       }],
       cashMovements: [
@@ -172,7 +367,7 @@ describe('Renta 4 activity mapping', () => {
       issues: [],
     });
     const trade = result.groups.find((group) => group.id === 'buy-a')!;
-    expect(trade.isDraft).toBe(true);
+    expect(trade.isDraft).toBe(false);
     expect(trade.activities[0]?.fee).toBe(2);
     expect(result.groups.filter((group) => group.category === 'FEE')).toHaveLength(0);
   });
@@ -180,8 +375,16 @@ describe('Renta 4 activity mapping', () => {
   it('leaves repeated identical source records visible but non-importable', () => {
     const result = mapToActivities({
       operations: [
-        operation('operation-abc-1', 'SAMPLE FUND ALPHA', 'BUY', '2025-02-02', 3, 300),
-        operation('operation-abc-2', 'SAMPLE FUND ALPHA', 'BUY', '2025-02-02', 3, 300),
+        {
+          ...operation('operation-abc-1', 'SAMPLE FUND ALPHA', 'BUY', '2025-02-02', 3, 300),
+          kind: 'CASH_BUY',
+          operationLabel: 'SUSCRIPCIÓN',
+        },
+        {
+          ...operation('operation-abc-2', 'SAMPLE FUND ALPHA', 'BUY', '2025-02-02', 3, 300),
+          kind: 'CASH_BUY',
+          operationLabel: 'SUSCRIPCIÓN',
+        },
       ],
       cashMovements: [
         cash('cash-def-1', 'deposit', '2025-02-01', 100),
@@ -194,20 +397,78 @@ describe('Renta 4 activity mapping', () => {
     expect(result.groups.every((group) => !group.importable)).toBe(true);
   });
 
-  it('does not discard ineligible competing transfer legs before checking ambiguity', () => {
+  it('does not turn an unmatched transfer operation into a cash BUY or SELL', () => {
     const result = mapToActivities({
       operations: [
         operation('sell-a', 'SAMPLE FUND ALPHA', 'SELL', '2025-03-03', 2, 200),
-        { ...operation('sell-b', 'SAMPLE FUND ALPHA', 'SELL', '2025-03-03', 2, 200), currencyConfirmed: false },
-        operation('buy-a', 'SAMPLE FUND BETA', 'BUY', '2025-03-04', 4, 200),
       ],
       cashMovements: [],
-      transfers: [
-        transfer('switch-1', 'SAMPLE FUND ALPHA', 'SAMPLE FUND BETA', '2025-03-04', 200),
-      ],
+      transfers: [],
       issues: [],
     });
-    expect(result.groups.find((group) => group.id === 'switch-1')?.importable).toBe(false);
-    expect(result.groups.some((group) => group.category === 'Fund conversion')).toBe(false);
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]).toMatchObject({
+      category: 'Unmatched fund transfer operation',
+      importable: false,
+      activities: [],
+    });
+  });
+
+  it('uses gross sale proceeds and emits withholding only as a standalone tax', () => {
+    const result = mapToActivities({
+      operations: [{
+        ...operation('sell-a', 'SAMPLE FUND ALPHA', 'SELL', '2025-04-02', 2, 200),
+        kind: 'CASH_SELL',
+        operationLabel: 'REEMBOLSO',
+        withholding: 40,
+      }],
+      cashMovements: [
+        cash('sale-a', 'sale', '2025-04-02', 200, 'SAMPLE FUND ALPHA (EUR)'),
+        cash('tax-a', 'tax', '2025-04-03', -40, 'SAMPLE FUND ALPHA (EUR)'),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    const sell = result.groups.find((group) => group.category === 'SELL')!;
+    expect(sell.activities[0]).toMatchObject({
+      amount: 200,
+      fee: undefined,
+    });
+    expect(sell.activities[0]?.tax).toBeUndefined();
+    expect(result.groups.filter((group) => group.category === 'TAX')).toHaveLength(1);
+    expect(result.groups.filter(
+      (group) => group.reviewReason?.includes('No uniquely matched cash withholding'),
+    )).toHaveLength(0);
+  });
+
+  it('does not suppress missing withholding review for ambiguous or repeated tax rows', () => {
+    const operationA = {
+      ...operation('sell-a', 'SAMPLE FUND ALPHA', 'SELL', '2026-08-02', 2, 200),
+      kind: 'CASH_SELL' as const,
+      operationLabel: 'REEMBOLSO',
+      withholding: 40,
+    };
+    const operationB = {
+      ...operation('sell-b', 'SAMPLE FUND ALPHA', 'SELL', '2026-08-02', 2, 200),
+      kind: 'CASH_SELL' as const,
+      operationLabel: 'REEMBOLSO',
+      withholding: 40,
+    };
+    const repeatedTax = cash('tax-abc-1', 'tax', '2026-08-03', -40, 'SAMPLE FUND ALPHA');
+    const result = mapToActivities({
+      operations: [operationA, operationB],
+      cashMovements: [
+        repeatedTax,
+        { ...repeatedTax, key: 'tax-abc-2' },
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups.filter(
+      (group) => group.category === 'TAX' &&
+        group.reviewReason?.includes('No uniquely matched cash withholding'),
+    ).length).toBeGreaterThanOrEqual(1);
   });
 });

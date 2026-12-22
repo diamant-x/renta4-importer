@@ -2,6 +2,7 @@ import * as XLSX from '@e965/xlsx';
 import type {
   CashMovement,
   FundTransfer,
+  OperationKind,
   OperationRow,
   WorkbookIssue,
 } from './types';
@@ -150,14 +151,29 @@ function isBlankRow(row: Cell[]): boolean {
   return row.every((cell) => cell === '' || cell === null || cell === undefined);
 }
 
-function parseOperationDirection(label: string): 'BUY' | 'SELL' | undefined {
+function parseOperationKind(
+  label: string,
+): { direction: 'BUY' | 'SELL'; kind: OperationKind } | undefined {
   const value = normalize(label);
-  if (value.includes('entrada') || value.includes('suscripcion')) return 'BUY';
-  if (value.includes('salida') || value.includes('reembolso')) return 'SELL';
+  if (value.startsWith('suscripcion')) {
+    return { direction: 'BUY', kind: 'CASH_BUY' };
+  }
+  if (value.startsWith('reembolso')) {
+    return { direction: 'SELL', kind: 'CASH_SELL' };
+  }
+  if (value.startsWith('t. entrada')) {
+    return { direction: 'BUY', kind: 'TRANSFER_IN' };
+  }
+  if (value.startsWith('t. salida')) {
+    return { direction: 'SELL', kind: 'TRANSFER_OUT' };
+  }
   return undefined;
 }
 
-export function parseOperationsWorkbook(buffer: ArrayBuffer): {
+export function parseOperationsWorkbook(
+  buffer: ArrayBuffer,
+  reportCurrencyConfirmed = false,
+): {
   operations: OperationRow[];
   issues: WorkbookIssue[];
 } {
@@ -176,6 +192,7 @@ export function parseOperationsWorkbook(buffer: ArrayBuffer): {
   const statusColumn = getColumn(header.columns, 'Estado');
   const commissionColumn = header.columns.get(normalize('Comisión.'));
   const withholdingColumn = header.columns.get(normalize('Retención'));
+  const netAmountColumn = header.columns.get(normalize('Importe neto'));
   const operations: OperationRow[] = [];
   const issues: WorkbookIssue[] = [];
   const occurrences = new Map<string, number>();
@@ -208,8 +225,8 @@ export function parseOperationsWorkbook(buffer: ArrayBuffer): {
       });
       continue;
     }
-    const direction = parseOperationDirection(operationLabel);
-    if (!direction) {
+    const classification = parseOperationKind(operationLabel);
+    if (!classification) {
       issues.push({
         key: `operation-row-${rowIndex + 1}`,
         date,
@@ -259,10 +276,14 @@ export function parseOperationsWorkbook(buffer: ArrayBuffer): {
       });
       continue;
     }
+    const netAmount =
+      netAmountColumn === undefined
+        ? undefined
+        : parseAmount(row[netAmountColumn]);
     const base = [
       date,
       normalize(currentFund),
-      direction,
+      classification.kind,
       normalize(operationLabel),
       quantity,
       grossAmount,
@@ -274,11 +295,14 @@ export function parseOperationsWorkbook(buffer: ArrayBuffer): {
       key: occurrenceKey(base, occurrences, 'operation'),
       date,
       fundName: currentFund,
-      currencyConfirmed: /\bEUR\b/i.test(currentFund),
-      direction,
+      currencyConfirmed: reportCurrencyConfirmed || /\bEUR\b/i.test(currentFund),
+      direction: classification.direction,
+      kind: classification.kind,
       operationLabel,
       quantity,
+      currencyGrossAmount: currencyAmount,
       grossAmount,
+      netAmount,
       commission: Math.abs(commission),
       withholding: Math.abs(withholding),
       rowNumber: rowIndex + 1,
@@ -347,6 +371,18 @@ export function parseStatementWorkbook(buffer: ArrayBuffer): {
   for (let rowIndex = cashHeader.rowIndex + 1; rowIndex < cashSheet.length; rowIndex += 1) {
     const row = cashSheet[rowIndex] ?? [];
     if (isBlankRow(row)) continue;
+    const dateText = normalize(cellText(row[cashDateColumn]));
+    const concept = cellText(row[conceptColumn]);
+    const conceptText = normalize(concept);
+    if (
+      dateText.startsWith('saldo anterior') ||
+      dateText.startsWith('saldo final') ||
+      conceptText.startsWith('saldo anterior') ||
+      conceptText.startsWith('saldo final') ||
+      conceptText === 'asiento de apertura'
+    ) {
+      continue;
+    }
     const date = parseDate(row[cashDateColumn]);
     const amount = parseAmount(row[movementColumn]);
     if (!date || amount === undefined) {
@@ -361,8 +397,6 @@ export function parseStatementWorkbook(buffer: ArrayBuffer): {
     }
     if (amount === 0) continue;
 
-    const concept = cellText(row[conceptColumn]);
-    if (normalize(concept) === 'asiento de apertura') continue;
     const classified = classifyCashMovement(concept);
     const base = [
       date,
@@ -450,7 +484,7 @@ export function parseRenta4Workbooks(
   operationsBuffer: ArrayBuffer,
   statementBuffer: ArrayBuffer,
 ) {
-  const operations = parseOperationsWorkbook(operationsBuffer);
   const statement = parseStatementWorkbook(statementBuffer);
+  const operations = parseOperationsWorkbook(operationsBuffer, true);
   return { ...operations, ...statement, issues: [...operations.issues, ...statement.issues] };
 }
