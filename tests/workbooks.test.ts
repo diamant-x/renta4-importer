@@ -24,10 +24,10 @@ function operationsWorkbook(): ArrayBuffer {
       'Operaciones',
       [
         ['Report', '', '', ''],
-        ['Fecha', 'Tipo operación', 'Participaciones', 'Importe bruto Div.', 'Importe bruto', 'Comisión.', 'Retención', 'Estado'],
-        ['SAMPLE FUND ALPHA (EUR)', '', '', '', '', ''],
-        ['02/02/2026', 'T. ENTRADA (I)', 2.5, 250, 250, 0, 0, 'Validada'],
-        ['03/02/2026', 'T. SALIDA (I)', 1.25, 137.5, 137.5, 0, 2.5, 'Validada'],
+        ['Fecha', 'Tipo operación', 'Participaciones', 'Importe bruto Div.', 'Importe bruto', 'Importe neto', 'Comisión.', 'Retención', 'Estado'],
+        ['SAMPLE FUND ALPHA', '', '', '', '', ''],
+        ['02/02/2026', 'T. ENTRADA (I) NUEVA', 2.5, 250, 250, 250, 0, 0, 'Validada'],
+        ['03/02/2026', 'T. SALIDA (I) TOTAL', 1.25, 137.5, 137.5, 135, 0, 2.5, 'Validada'],
       ],
     ],
   ]);
@@ -48,6 +48,7 @@ function statementWorkbook(): ArrayBuffer {
         ['04/02/2026', 'COMISION CUSTODIA IIC Q1', -3, 247],
         ['04/02/2026', 'IVA CUSTODIAS Q1', -0.63, 246.37],
         ['05/02/2026', 'RETENCION A CUENTA SAMPLE FUND ALPHA (EUR)', -2.5, 243.87],
+        ['SALDO FINAL', '', '', 243.87],
       ],
     ],
     [
@@ -79,8 +80,16 @@ describe('Renta 4 workbook parsing', () => {
     expect(parsed.operations[0]).toMatchObject({
       date: '2026-02-02',
       direction: 'BUY',
+      kind: 'TRANSFER_IN',
       quantity: 2.5,
+      currencyGrossAmount: 250,
       grossAmount: 250,
+      netAmount: 250,
+      currencyConfirmed: true,
+    });
+    expect(parsed.operations[1]).toMatchObject({
+      kind: 'TRANSFER_OUT',
+      currencyConfirmed: true,
     });
     expect(parsed.cashMovements.map(({ category }) => category)).toEqual([
       'deposit',
@@ -94,6 +103,7 @@ describe('Renta 4 workbook parsing', () => {
       date: '2026-02-06',
       amount: 120,
     });
+    expect(parsed.issues).toEqual([]);
   });
 
   it('rejects statements without an explicit euro label', () => {
@@ -120,13 +130,14 @@ describe('Renta 4 workbook parsing', () => {
     const operations = workbookBytes([
       ['Operaciones', [
         ['Fecha', 'Tipo operación', 'Participaciones', 'Importe bruto Div.', 'Importe bruto', 'Comisión.', 'Retención', 'Estado'],
-        ['SAMPLE FUND DELTA (EUR)'],
+        ['SAMPLE FUND DELTA'],
         ['10/06/2024', 'SUSCRIPCIÓN', 2, 80, 80, 0, 0, 'Validada'],
       ]],
     ], 'biff8');
     const parsed = parseRenta4Workbooks(operations, statementWorkbook());
     expect(parsed.operations[0]).toMatchObject({
       date: '2024-06-10',
+      kind: 'CASH_BUY',
       quantity: 2,
       grossAmount: 80,
     });

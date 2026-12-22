@@ -30,7 +30,10 @@ import type { DragEvent } from 'react';
 import { mapToActivities } from '../parser/mapper';
 import { parseRenta4Workbooks } from '../parser/workbooks';
 import type { MappingResult, ReviewGroup } from '../parser/types';
-import { selectValidatedActivities } from '../import-selection';
+import {
+  mergeValidatedActivity,
+  selectValidatedActivities,
+} from '../import-selection';
 import styles from './importer.css?inline';
 
 interface ImporterPageProps {
@@ -211,12 +214,14 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
         ))) {
         throw new Error('Unexpected validation response.');
       }
-      setValidated(response.map((row) => ({
-        ...row,
-        isDraft: row.isDraft || !!activities.find(
-          (original) => original.sourceRecordId === row.sourceRecordId,
-        )?.isDraft,
-      })));
+      setValidated(response.map((row) => {
+        const original = activities.find(
+          (activity) =>
+            activity.sourceRecordId === row.sourceRecordId &&
+            activity.sourceGroupId === row.sourceGroupId,
+        );
+        return mergeValidatedActivity(original, row);
+      }));
     } catch {
       setError('Wealthfolio could not validate the selected activities.');
       setValidated(null);
@@ -589,6 +594,9 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                           <Badge variant="success-subtle">Ready</Badge>
                         )}
                         {group.reviewReason && <small className="r4-summary">{group.reviewReason}</small>}
+                        {group.reviewDetails?.map((detail) => (
+                          <small className="r4-summary" key={detail}>{detail}</small>
+                        ))}
                         {invalid && validationRows.flatMap((row) =>
                           Object.values(row.errors ?? {}).flat(),
                         ).map((message, index) => <small key={index} className="r4-summary">{message}</small>)}
@@ -600,10 +608,11 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             </Table>
 
           <p className="r4-hint">
-            Unmatched complete fund operations can be imported as DRAFT
-            activities for correction. Statement-only fund movements without
-            operation units and price remain review-only. Fund conversions are
-            created only when both operation legs uniquely match the transfer.
+            Unmatched complete cash fund operations can be imported as DRAFT
+            activities for correction. Unmatched transfer operations and
+            statement-only fund movements remain review-only. Fund conversions
+            are posted on the arrival date with the original execution dates
+            retained as metadata.
           </p>
           {validated && (
             <p className="r4-hint" role="status">
