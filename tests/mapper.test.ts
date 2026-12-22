@@ -4,7 +4,9 @@ import type {
   CashMovement,
   FundTransfer,
   OperationRow,
+  TransferMetadata,
 } from '../src/parser/types';
+import { denseTransferReport } from './fixtures/dense-report';
 
 function operation(
   key: string,
@@ -230,6 +232,120 @@ describe('Renta 4 activity mapping', () => {
     expect(conversions.every((group) =>
       group.activities.every((activity) => activity.metadata?.transfer),
     )).toBe(true);
+  });
+
+  it('globally matches exact duplicate October cash purchases', () => {
+    const purchases = [
+      ['dws-a', 'DWS INVEST II GLOBAL (EUR)', '2026-10-06'],
+      ['dws-b', 'DWS INVEST II GLOBAL (EUR)', '2026-10-08'],
+      ['nordea-a', 'NORDEA 2 BETAPLUS (EUR)', '2026-10-05'],
+      ['nordea-b', 'NORDEA 2 BETAPLUS (EUR)', '2026-10-07'],
+    ].map(([key, fundName, date], index) => ({
+      ...operation(key!, fundName!, 'BUY', date!, 1, 1000),
+      kind: 'CASH_BUY' as const,
+      operationLabel: 'SUSCRIPCIÓN',
+      rowNumber: index + 1,
+    }));
+    const movements = purchases.map((purchase, index) =>
+      cash(
+        `purchase-${index}`,
+        'purchase',
+        purchase.date,
+        -1000,
+        purchase.fundName,
+      ),
+    );
+
+    const result = mapToActivities({
+      operations: purchases,
+      cashMovements: movements,
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups.filter((group) => group.category === 'BUY')).toHaveLength(4);
+    expect(result.groups.filter((group) =>
+      group.category === 'Unmatched BUY' ||
+      group.category === 'Unmatched fund cash movement',
+    )).toHaveLength(0);
+    expect(result.diagnostics.mapper.matchedCashTrades).toBe(4);
+    expect(result.diagnostics.mapper.unmatchedCashTrades).toBe(0);
+  });
+
+  it('minimizes aggregate cash date distance without sacrificing full matching', () => {
+    const operations = [
+      {
+        ...operation('buy-03', 'SAMPLE FUND ALPHA', 'BUY', '2026-10-03', 1, 1000),
+        kind: 'CASH_BUY' as const,
+        operationLabel: 'SUSCRIPCIÓN',
+        rowNumber: 1,
+      },
+      {
+        ...operation('buy-04', 'SAMPLE FUND ALPHA', 'BUY', '2026-10-04', 1, 1000),
+        kind: 'CASH_BUY' as const,
+        operationLabel: 'SUSCRIPCIÓN',
+        rowNumber: 2,
+      },
+    ];
+    const result = mapToActivities({
+      operations,
+      cashMovements: [
+        { ...cash('cash-04', 'purchase', '2026-10-04', -1000, 'SAMPLE FUND ALPHA'), rowNumber: 1 },
+        { ...cash('cash-01', 'purchase', '2026-10-01', -1000, 'SAMPLE FUND ALPHA'), rowNumber: 2 },
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    const buyRows = result.groups.filter((group) => group.category === 'BUY');
+    expect(buyRows).toHaveLength(2);
+    expect(
+      buyRows.find((group) => group.id === 'buy-03')?.activities[0]?.metadata,
+    ).toMatchObject({ cashMatch: { movementDate: '2026-10-01' } });
+    expect(
+      buyRows.find((group) => group.id === 'buy-04')?.activities[0]?.metadata,
+    ).toMatchObject({ cashMatch: { movementDate: '2026-10-04' } });
+    expect(result.diagnostics.mapper.matchedCashTrades).toBe(2);
+  });
+
+  it('matches all 265 dense transfer legs once despite repeated values and NAV differences', () => {
+    const result = mapToActivities(denseTransferReport());
+    const conversions = result.groups.filter(
+      (group) => group.category === 'Fund conversion',
+    );
+    const legs = conversions.flatMap((group) => group.activities);
+
+    expect(conversions).toHaveLength(265);
+    expect(legs).toHaveLength(530);
+    expect(new Set(legs.map((activity) => activity.sourceRecordId)).size).toBe(530);
+    expect(conversions.every((group) =>
+      group.activities.every((activity) => activity.date === group.date),
+    )).toBe(true);
+    expect(legs.every((activity) => {
+      const metadata = activity.metadata as { transfer?: TransferMetadata } | undefined;
+      return (
+        metadata?.transfer?.sourceOperationDate &&
+        metadata.transfer.destinationOperationDate
+      );
+    })).toBe(true);
+    expect(conversions.some((group) =>
+      group.activities.some((activity) => {
+        const metadata = activity.metadata as
+          | { transfer?: TransferMetadata }
+          | undefined;
+        return (
+          metadata?.transfer?.amountDifference !== undefined &&
+          Math.abs(metadata.transfer.amountDifference) === 0.3
+        );
+      }),
+    )).toBe(true);
+    expect(result.diagnostics.mapper.unmatchedTransferOperations).toBe(0);
+    expect(result.groups.some((group) =>
+      group.category === 'BUY' ||
+      group.category === 'SELL' ||
+      group.category === 'Unmatched BUY' ||
+      group.category === 'Unmatched SELL',
+    )).toBe(false);
   });
 
   it('maps a synthetic 568-operation report without reusing repeated transfer rows', () => {

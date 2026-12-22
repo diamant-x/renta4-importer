@@ -5,6 +5,7 @@ import type {
   FundTransfer,
   MappingResult,
   OperationRow,
+  ParserDiagnostics,
   ReviewGroup,
   TransferMetadata,
   WorkbookIssue,
@@ -26,6 +27,159 @@ const roundAmount = (value: number) => Math.round(value * 100) / 100;
 const amountClose = (left: number, right: number) => Math.abs(left - right) <= 0.02;
 const amountExact = (left: number, right: number) =>
   Math.abs(left - right) <= 0.000001;
+
+function assignGlobalOneToOne<Left, Right>(
+  leftItems: Left[],
+  getCandidates: (left: Left) => Right[],
+  leftKey: (left: Left) => string,
+  rightKey: (right: Right) => string,
+  compareLeft: (left: Left, right: Left) => number,
+  compareRight: (left: Right, right: Right, owner: Left) => number,
+): Map<string, Right> {
+  const orderedLeft = [...leftItems].sort(compareLeft);
+  const candidatesByLeft = new Map(
+    orderedLeft.map((left) => [
+      leftKey(left),
+      [...getCandidates(left)].sort((a, b) => compareRight(a, b, left)),
+    ]),
+  );
+  const rightByKey = new Map(
+    [...candidatesByLeft.values()]
+      .flat()
+      .map((right) => [rightKey(right), right]),
+  );
+  const matchedRightToLeft = new Map<string, Left>();
+
+  const assign = (left: Left, visitedRight: Set<string>): boolean => {
+    const candidates = candidatesByLeft.get(leftKey(left)) ?? [];
+    for (const right of candidates) {
+      const candidateKey = rightKey(right);
+      if (matchedRightToLeft.has(candidateKey)) continue;
+      matchedRightToLeft.set(candidateKey, left);
+      return true;
+    }
+    for (const right of candidates) {
+      const candidateKey = rightKey(right);
+      if (visitedRight.has(candidateKey)) continue;
+      visitedRight.add(candidateKey);
+      const previous = matchedRightToLeft.get(candidateKey);
+      if (!previous || assign(previous, visitedRight)) {
+        matchedRightToLeft.set(candidateKey, left);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (const left of orderedLeft) {
+    assign(left, new Set());
+  }
+
+  const matches = new Map<string, Right>();
+  for (const [matchedRight, left] of matchedRightToLeft) {
+    const operation = rightByKey.get(matchedRight);
+    if (operation) matches.set(leftKey(left), operation);
+  }
+
+  return matches;
+}
+
+function assignMinimumCostOneToOne<Left, Right>(
+  leftItems: Left[],
+  rightItems: Right[],
+  leftKey: (left: Left) => string,
+  getCost: (left: Left, right: Right, rightRank: number) => number | undefined,
+  compareLeft: (left: Left, right: Left) => number,
+  compareRight: (left: Right, right: Right) => number,
+): Map<string, Right> {
+  if (leftItems.length === 0 || rightItems.length === 0) return new Map();
+
+  const orderedLeft = [...leftItems].sort(compareLeft);
+  const orderedRight = [...rightItems].sort(compareRight);
+  const candidateCosts = orderedLeft.map((left) =>
+    orderedRight.map((right, rank) => getCost(left, right, rank)),
+  );
+  const maximumRealCost = Math.max(
+    0,
+    ...candidateCosts.flatMap((costs) =>
+      costs.filter((cost): cost is number => cost !== undefined),
+    ),
+  );
+  const unmatchedCost = (maximumRealCost + 1) * (orderedLeft.length + 1);
+  const columnCount = orderedRight.length + orderedLeft.length;
+  const costs = candidateCosts.map((row) => [
+    ...row.map((cost) => cost ?? unmatchedCost),
+    ...Array.from({ length: orderedLeft.length }, () => unmatchedCost),
+  ]);
+
+  const leftPotential = Array<number>(orderedLeft.length + 1).fill(0);
+  const rightPotential = Array<number>(columnCount + 1).fill(0);
+  const assignedRow = Array<number>(columnCount + 1).fill(0);
+  const previousColumn = Array<number>(columnCount + 1).fill(0);
+
+  for (let row = 1; row <= orderedLeft.length; row += 1) {
+    assignedRow[0] = row;
+    const minimum = Array<number>(columnCount + 1).fill(
+      Number.POSITIVE_INFINITY,
+    );
+    const visited = Array<boolean>(columnCount + 1).fill(false);
+    let column = 0;
+    do {
+      visited[column] = true;
+      const currentRow = assignedRow[column];
+      let delta = Number.POSITIVE_INFINITY;
+      let nextColumn = 0;
+      for (let candidateColumn = 1;
+        candidateColumn <= columnCount;
+        candidateColumn += 1
+      ) {
+        if (visited[candidateColumn]) continue;
+        const reducedCost =
+          costs[currentRow - 1]![candidateColumn - 1]! -
+          leftPotential[currentRow]! -
+          rightPotential[candidateColumn]!;
+        if (reducedCost < minimum[candidateColumn]!) {
+          minimum[candidateColumn] = reducedCost;
+          previousColumn[candidateColumn] = column;
+        }
+        if (minimum[candidateColumn]! < delta) {
+          delta = minimum[candidateColumn]!;
+          nextColumn = candidateColumn;
+        }
+      }
+      for (let candidateColumn = 0;
+        candidateColumn <= columnCount;
+        candidateColumn += 1
+      ) {
+        if (visited[candidateColumn]) {
+          leftPotential[assignedRow[candidateColumn]!] += delta;
+          rightPotential[candidateColumn] -= delta;
+        } else {
+          minimum[candidateColumn] -= delta;
+        }
+      }
+      column = nextColumn;
+    } while (assignedRow[column] !== 0);
+
+    while (column !== 0) {
+      const priorColumn = previousColumn[column]!;
+      assignedRow[column] = assignedRow[priorColumn]!;
+      column = priorColumn;
+    }
+  }
+
+  const matches = new Map<string, Right>();
+  for (let column = 1; column <= orderedRight.length; column += 1) {
+    const row = assignedRow[column] - 1;
+    if (row < 0 || row >= orderedLeft.length) continue;
+    if (candidateCosts[row]![column - 1] === undefined) continue;
+    matches.set(
+      leftKey(orderedLeft[row]!),
+      orderedRight[column - 1]!,
+    );
+  }
+  return matches;
+}
 
 function daysBetween(left: string, right: string): number {
   const leftTime = Date.parse(`${left}T00:00:00Z`);
@@ -76,7 +230,11 @@ function makeGroup(
   };
 }
 
-function tradeActivity(operation: OperationRow, isDraft: boolean): ActivityDraft {
+function tradeActivity(
+  operation: OperationRow,
+  isDraft: boolean,
+  movement?: CashMovement,
+): ActivityDraft {
   return {
     activityType: operation.direction,
     date: operation.date,
@@ -93,6 +251,18 @@ function tradeActivity(operation: OperationRow, isDraft: boolean): ActivityDraft
     isValid: true,
     isDraft,
     sourceRecordId: operation.key,
+    metadata: movement
+      ? {
+          cashMatch: {
+            operationDate: operation.date,
+            movementDate: movement.date,
+            movementRowNumber: movement.rowNumber,
+            movementRecordId: movement.key,
+            matchingWindowDays: 3,
+            matchingMethod: 'global-minimum-date-distance',
+          },
+        }
+      : undefined,
   };
 }
 
@@ -165,92 +335,6 @@ interface TransferMatch {
   confidence: 'high' | 'medium';
 }
 
-interface FlowEdge {
-  to: number;
-  reverse: number;
-  capacity: number;
-  cost: number;
-}
-
-function pushMinHeap(
-  heap: Array<{ distance: number; node: number }>,
-  item: { distance: number; node: number },
-): void {
-  heap.push(item);
-  let index = heap.length - 1;
-  while (index > 0) {
-    const parent = Math.floor((index - 1) / 2);
-    const current = heap[index]!;
-    const parentItem = heap[parent]!;
-    if (
-      parentItem.distance < current.distance ||
-      (parentItem.distance === current.distance && parentItem.node <= current.node)
-    ) {
-      break;
-    }
-    heap[parent] = current;
-    heap[index] = parentItem;
-    index = parent;
-  }
-}
-
-function popMinHeap(
-  heap: Array<{ distance: number; node: number }>,
-): { distance: number; node: number } | undefined {
-  const first = heap[0];
-  const last = heap.pop();
-  if (!first || !last) return undefined;
-  if (heap.length > 0) {
-    heap[0] = last;
-    let index = 0;
-    while (true) {
-      const left = index * 2 + 1;
-      const right = left + 1;
-      let smallest = index;
-      for (const child of [left, right]) {
-        if (child >= heap.length) continue;
-        const childItem = heap[child]!;
-        const smallestItem = heap[smallest]!;
-        if (
-          childItem.distance < smallestItem.distance ||
-          (childItem.distance === smallestItem.distance &&
-            childItem.node < smallestItem.node)
-        ) {
-          smallest = child;
-        }
-      }
-      if (smallest === index) break;
-      [heap[index], heap[smallest]] = [heap[smallest]!, heap[index]!];
-      index = smallest;
-    }
-  }
-  return first;
-}
-
-function addFlowEdge(
-  graph: FlowEdge[][],
-  from: number,
-  to: number,
-  capacity: number,
-  cost: number,
-): FlowEdge {
-  const forward: FlowEdge = {
-    to,
-    reverse: graph[to]!.length,
-    capacity,
-    cost,
-  };
-  const reverse: FlowEdge = {
-    to: from,
-    reverse: graph[from]!.length,
-    capacity: 0,
-    cost: -cost,
-  };
-  graph[from]!.push(forward);
-  graph[to]!.push(reverse);
-  return forward;
-}
-
 function assignTransferSources(
   candidates: Array<{
     transfer: FundTransfer;
@@ -258,119 +342,30 @@ function assignTransferSources(
     sources: OperationRow[];
   }>,
 ): Map<string, TransferMatch> {
-  const usableSourceKeys = [
-    ...new Map(
-      candidates
-        .flatMap(({ sources }) => sources)
-        .map((operation) => [operation.key, operation]),
-    ).values(),
-  ].sort((left, right) =>
-    left.rowNumber - right.rowNumber || left.key.localeCompare(right.key),
+  const assignments = assignGlobalOneToOne(
+    candidates,
+    (candidate) => candidate.sources,
+    (candidate) => candidate.transfer.key,
+    (operation) => operation.key,
+    (left, right) =>
+      left.sources.length - right.sources.length ||
+      left.transfer.rowNumber - right.transfer.rowNumber ||
+      left.transfer.key.localeCompare(right.transfer.key),
+    (left, right, candidate) =>
+      daysBetween(left.date, candidate.transfer.date) -
+        daysBetween(right.date, candidate.transfer.date) ||
+      Math.abs(left.grossAmount - candidate.destination.grossAmount) -
+        Math.abs(right.grossAmount - candidate.destination.grossAmount) ||
+      left.rowNumber - right.rowNumber ||
+      left.key.localeCompare(right.key),
   );
-  if (candidates.length === 0 || usableSourceKeys.length === 0) return new Map();
-
-  const transferOffset = 1;
-  const operationOffset = transferOffset + candidates.length;
-  const sink = operationOffset + usableSourceKeys.length;
-  const graph: FlowEdge[][] = Array.from({ length: sink + 1 }, () => []);
-  const operationNodes = new Map(
-    usableSourceKeys.map((operation, index) => [
-      operation.key,
-      operationOffset + index,
-    ]),
-  );
-  const candidateEdges: Array<{
-    transferIndex: number;
-    operation: OperationRow;
-    edge: FlowEdge;
-  }> = [];
-
-  candidates.forEach((candidate, transferIndex) => {
-    const transferNode = transferOffset + transferIndex;
-    addFlowEdge(graph, 0, transferNode, 1, 0);
-    [...candidate.sources]
-      .sort((left, right) => {
-        const dateDifference =
-          daysBetween(left.date, candidate.transfer.date) -
-          daysBetween(right.date, candidate.transfer.date);
-        return (
-          dateDifference ||
-          Math.abs(left.grossAmount - candidate.destination.grossAmount) -
-            Math.abs(right.grossAmount - candidate.destination.grossAmount) ||
-          left.rowNumber - right.rowNumber ||
-          left.key.localeCompare(right.key)
-        );
-      })
-      .forEach((operation, rank) => {
-        const edge = addFlowEdge(
-          graph,
-          transferNode,
-          operationNodes.get(operation.key)!,
-          1,
-          (rank + 1) * 1_000_000 + operation.rowNumber,
-        );
-        candidateEdges.push({ transferIndex, operation, edge });
-      });
-  });
-  usableSourceKeys.forEach((operation) => {
-    addFlowEdge(graph, operationNodes.get(operation.key)!, sink, 1, 0);
-  });
-
-  let flow = 0;
-  const potentials = Array(graph.length).fill(0);
-  while (flow < candidates.length) {
-    const distances = Array(graph.length).fill(Number.POSITIVE_INFINITY);
-    const previousNode = Array<number>(graph.length).fill(-1);
-    const previousEdge = Array<number>(graph.length).fill(-1);
-    const queue: Array<{ distance: number; node: number }> = [];
-    distances[0] = 0;
-    pushMinHeap(queue, { distance: 0, node: 0 });
-
-    let current = popMinHeap(queue);
-    while (current) {
-      if (current.distance !== distances[current.node]) {
-        current = popMinHeap(queue);
-        continue;
-      }
-      const from = current.node;
-      graph[from]!.forEach((edge, edgeIndex) => {
-        if (edge.capacity === 0) return;
-        const distance =
-          distances[from] + edge.cost + potentials[from] - potentials[edge.to];
-        if (distance < distances[edge.to]) {
-          distances[edge.to] = distance;
-          previousNode[edge.to] = from;
-          previousEdge[edge.to] = edgeIndex;
-          pushMinHeap(queue, { distance, node: edge.to });
-        }
-      });
-      current = popMinHeap(queue);
-    }
-    if (!Number.isFinite(distances[sink])) break;
-
-    for (let node = 0; node < graph.length; node += 1) {
-      if (Number.isFinite(distances[node])) {
-        potentials[node] += distances[node];
-      }
-    }
-    let node = sink;
-    while (node !== 0) {
-      const from = previousNode[node]!;
-      const edge = graph[from]![previousEdge[node]!]!;
-      edge.capacity -= 1;
-      graph[node]![edge.reverse]!.capacity += 1;
-      node = from;
-    }
-    flow += 1;
-  }
-
   const matches = new Map<string, TransferMatch>();
-  for (const candidate of candidateEdges) {
-    if (candidate.edge.capacity !== 0) continue;
-    const anchored = candidates[candidate.transferIndex]!;
+  for (const anchored of candidates) {
+    const source = assignments.get(anchored.transfer.key);
+    if (!source) continue;
     matches.set(anchored.transfer.key, {
       transfer: anchored.transfer,
-      source: candidate.operation,
+      source,
       destination: anchored.destination,
       sourceCandidateCount: anchored.sources.length,
       confidence: anchored.sources.length === 1 ? 'high' : 'medium',
@@ -473,7 +468,7 @@ function operationMatchesCash(
     !!movement.fundName &&
     normalizeFund(operation.fundName) === normalizeFund(movement.fundName) &&
     daysBetween(operation.date, movement.date) <= 3 &&
-    amountClose(operation.grossAmount, Math.abs(movement.amount))
+    amountExact(operation.grossAmount, Math.abs(movement.amount))
   );
 }
 
@@ -529,8 +524,19 @@ export function mapToActivities(input: {
   cashMovements: CashMovement[];
   transfers: FundTransfer[];
   issues: WorkbookIssue[];
+  parserDiagnostics?: ParserDiagnostics;
 }): MappingResult {
   const { operations, cashMovements, transfers, issues } = input;
+  const parserDiagnostics: ParserDiagnostics = input.parserDiagnostics ?? {
+    operations: operations.length,
+    transferOut: operations.filter((operation) => operation.kind === 'TRANSFER_OUT').length,
+    transferIn: operations.filter((operation) => operation.kind === 'TRANSFER_IN').length,
+    cashBuys: operations.filter((operation) => operation.kind === 'CASH_BUY').length,
+    cashSells: operations.filter((operation) => operation.kind === 'CASH_SELL').length,
+    cashMovements: cashMovements.length,
+    statementTransfers: transfers.length,
+    issues: issues.length,
+  };
   const groups = issues.map(issueGroup);
   const repeatedOperations = repeatedKeys(operations, 'operation');
   const repeatedMovements = repeatedKeys(cashMovements, 'cash');
@@ -628,30 +634,41 @@ export function mapToActivities(input: {
     (operation) => !convertedOperationKeys.has(operation.key),
   );
   const operationCandidates = new Map<string, CashMovement[]>();
-  const cashCandidates = new Map<string, OperationRow[]>();
 
   for (const operation of remainingOperations) {
     const candidates = cashMovements.filter((movement) =>
       operationMatchesCash(operation, movement),
     );
     operationCandidates.set(operation.key, candidates);
-    for (const movement of candidates) {
-      const previous = cashCandidates.get(movement.key) ?? [];
-      previous.push(operation);
-      cashCandidates.set(movement.key, previous);
-    }
   }
 
-  const matchedCash = new Map<string, CashMovement>();
-  for (const operation of remainingOperations) {
-    const candidates = operationCandidates.get(operation.key) ?? [];
-    if (
-      candidates.length === 1 &&
-      cashCandidates.get(candidates[0]!.key)?.length === 1
-    ) {
-      matchedCash.set(operation.key, candidates[0]!);
-    }
-  }
+  const cashTradeOperations = remainingOperations.filter(
+    (operation) =>
+      (operation.kind === 'CASH_BUY' || operation.kind === 'CASH_SELL') &&
+      !repeatedOperations.has(operation.key),
+  );
+  const cashTradeMovements = cashMovements.filter(
+    (movement) =>
+      movement.category === 'purchase' || movement.category === 'sale',
+  );
+  const matchedCash = assignMinimumCostOneToOne(
+    cashTradeOperations,
+    cashTradeMovements,
+    (operation) => operation.key,
+    (operation, movement, movementRank) => {
+      if (!(operationCandidates.get(operation.key) ?? []).some(
+        (candidate) => candidate.key === movement.key,
+      )) return undefined;
+      return daysBetween(operation.date, movement.date) * 1_000_000 +
+        movementRank;
+    },
+    (left, right) =>
+      left.rowNumber - right.rowNumber ||
+      left.key.localeCompare(right.key),
+    (left, right) =>
+      left.rowNumber - right.rowNumber ||
+      left.key.localeCompare(right.key),
+  );
   const pairedCashKeys = new Set([...matchedCash.values()].map(({ key }) => key));
 
   for (const operation of remainingOperations) {
@@ -685,7 +702,7 @@ export function mapToActivities(input: {
         operation.date,
         isDraft ? `Unmatched ${operation.direction}` : operation.direction,
         operation.fundName,
-        [tradeActivity(operation, isDraft)],
+        [tradeActivity(operation, isDraft, matchedCash.get(operation.key))],
         {
           amount: operation.grossAmount,
           isDraft,
@@ -821,7 +838,46 @@ export function mapToActivities(input: {
     }
   }
 
-  return { groups: groups.sort((left, right) => left.date.localeCompare(right.date)) };
+  const sortedGroups = groups.sort((left, right) =>
+    left.date.localeCompare(right.date) ||
+    left.id.localeCompare(right.id),
+  );
+  const readyGroups = sortedGroups.filter(
+    (group) => group.importable && !group.isDraft,
+  ).length;
+  const matchedConversionActivities = sortedGroups
+    .filter((group) => group.category === 'Fund conversion')
+    .flatMap((group) => group.activities);
+
+  return {
+    groups: sortedGroups,
+    diagnostics: {
+      parser: parserDiagnostics,
+      mapper: {
+        conversionMatches: transferMatches.size,
+        conversionActivities: matchedConversionActivities.length,
+        unmatchedTransferOperations: sortedGroups.filter(
+          (group) => group.category === 'Unmatched fund transfer operation',
+        ).length,
+        matchedCashTrades: matchedCash.size,
+        unmatchedCashTrades: sortedGroups.filter(
+          (group) =>
+            group.category === 'Unmatched BUY' ||
+            group.category === 'Unmatched SELL',
+        ).length,
+        unmatchedCashMovements: sortedGroups.filter(
+          (group) => group.category === 'Unmatched fund cash movement',
+        ).length,
+        readyGroups,
+        draftGroups: sortedGroups.filter((group) => group.isDraft).length,
+        reviewGroups: sortedGroups.length - readyGroups,
+        activities: sortedGroups.reduce(
+          (count, group) => count + group.activities.length,
+          0,
+        ),
+      },
+    },
+  };
 }
 
 export function describeActivityGroup(group: ReviewGroup): string {

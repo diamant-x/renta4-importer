@@ -104,6 +104,16 @@ describe('Renta 4 workbook parsing', () => {
       amount: 120,
     });
     expect(parsed.issues).toEqual([]);
+    expect(parsed.parserDiagnostics).toMatchObject({
+      operations: 2,
+      transferOut: 1,
+      transferIn: 1,
+      cashBuys: 0,
+      cashSells: 0,
+      cashMovements: 5,
+      statementTransfers: 1,
+      issues: 0,
+    });
   });
 
   it('rejects statements without an explicit euro label', () => {

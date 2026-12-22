@@ -1,7 +1,7 @@
 {
   "id": "renta4-importer",
   "name": "Renta 4 Importer",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Review and import Renta 4 fund activity workbooks.",
   "license": "MIT",
   "main": "addon.js",
