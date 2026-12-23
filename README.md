@@ -56,6 +56,8 @@ Complete cash operations that remain unmatched are initially deselected and can 
 
 Open **Build and import diagnostics** on the upload or review page to verify the running addon. It displays the package version, source revision, production build timestamp, immutable build ID, parser/period counts, cash matching methods, ambiguity counts, boundary-transfer counts, and mapper totals. Compare that build ID with the release artifact metadata when investigating an unexpected result.
 
+The diagnostics section also contains a local cash reconciliation table for each operation. It shows raw and normalized fund names, operation/cash dates and rows, signed movement amount, exact EUR amount, date distance, exact-name and fuzzy scores, and whether each candidate passes all constrained checks. Copy or screenshot this table to report an unmatched fund without sharing the XLS/XLSX file.
+
 ## Development
 
 ```bash

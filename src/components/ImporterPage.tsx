@@ -224,6 +224,65 @@ function DiagnosticsPanel({ mapping }: { mapping?: MappingResult }) {
           </>
         )}
       </div>
+      {mapping && (
+        <section>
+          <h3>Cash reconciliation diagnostics</h3>
+          <p className="r4-hint">
+            Raw names, normalized aliases, and candidate constraints are shown locally.
+            Copy this table to diagnose an unmatched movement without sharing the workbook.
+          </p>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Operation</TableHead>
+                <TableHead>Operation data</TableHead>
+                <TableHead>Match</TableHead>
+                <TableHead>Top cash candidates</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(mapping.diagnostics.mapper.cashMatchDiagnostics ?? []).map((row) => (
+                <TableRow key={row.operationKey}>
+                  <TableCell>
+                    <strong>{row.operationName}</strong>
+                    <br />
+                    <code>{row.operationAlias}</code>
+                  </TableCell>
+                  <TableCell>
+                    {row.operationDate} · row {row.operationRowNumber}<br />
+                    {row.operationKind} · {row.operationAmount} EUR
+                    <br />
+                    {row.operationCurrency} · currencyConfirmed={String(row.currencyConfirmed)}
+                  </TableCell>
+                  <TableCell>
+                    {row.matchedMovementKey
+                      ? `${row.matchingMethod} · ${row.matchingScore?.toFixed(3)} · ${row.matchedMovementKey}`
+                      : 'No match'}
+                  </TableCell>
+                  <TableCell>
+                    {row.candidates.slice(0, 5).map((candidate) => (
+                      <div key={candidate.movementKey}>
+                        <strong>{candidate.movementName}</strong>
+                        {' '}· row {candidate.movementRowNumber}
+                        {' '}· {candidate.movementDate}
+                        {' '}· amount {candidate.movementAmount}
+                        {' '}· sign={String(candidate.signMatches)}
+                        {' '}· eur={String(candidate.amountMatches)}
+                        {' '}· date={String(candidate.dateMatches)}
+                        {' '}· exact={String(candidate.nameExact)}
+                        {' '}· score={candidate.nameScore.toFixed(3)}
+                        {' '}· distance={candidate.dateDistanceDays}
+                        {' '}· constrained={String(candidate.constrained)}
+                      </div>
+                    ))}
+                    {row.candidates.length === 0 && 'No cash purchase/sale movements'}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </section>
+      )}
     </details>
   );
 }

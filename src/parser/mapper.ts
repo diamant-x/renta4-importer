@@ -3,6 +3,8 @@ import type {
   ActivityDraft,
   CashMatchMetadata,
   CashMatchMethod,
+  CashMatchDiagnostic,
+  CashMatchCandidateDiagnostic,
   CashMovement,
   FundTransfer,
   MappingDiagnostics,
@@ -563,6 +565,7 @@ interface CashMatchSearch {
   candidates: Map<string, CashMatchCandidate[]>;
   ambiguousOperationKeys: Set<string>;
   ambiguousMovementKeys: Set<string>;
+  diagnostics: CashMatchDiagnostic[];
 }
 
 const MINIMUM_FUZZY_FUND_SCORE = 0.72;
@@ -582,6 +585,7 @@ function findCashMatchCandidates(
   const candidates = new Map<string, CashMatchCandidate[]>();
   const ambiguousOperationKeys = new Set<string>();
   const ambiguousMovementKeys = new Set<string>();
+  const diagnostics: CashMatchDiagnostic[] = [];
   const pendingFuzzy: Array<{
     operation: OperationRow;
     candidate: CashMatchCandidate;
@@ -591,6 +595,72 @@ function findCashMatchCandidates(
     const constrained = movements.filter((movement) =>
       operationMatchesCashConstraints(operation, movement),
     );
+    const candidateDiagnostics: CashMatchCandidateDiagnostic[] = movements
+      .filter((movement) =>
+        movement.category === 'purchase' ||
+        movement.category === 'sale',
+      )
+      .map((movement) => {
+        const signMatches =
+          (operation.kind === 'CASH_BUY' &&
+            movement.category === 'purchase' &&
+            movement.amount < 0) ||
+          (operation.kind === 'CASH_SELL' &&
+            movement.category === 'sale' &&
+            movement.amount > 0);
+        const amountMatches = amountExact(
+          operation.grossAmount,
+          Math.abs(movement.amount),
+        );
+        const dateDistanceDays = daysBetween(
+          operation.date,
+          movement.date,
+        );
+        const dateMatches = dateDistanceDays <= 3;
+        const nameExact =
+          normalizeFund(operation.fundName) ===
+          normalizeFund(movement.fundName ?? '');
+        const nameScore = fundAliasSimilarity(
+          operation.fundName,
+          movement.fundName ?? '',
+        ).score;
+        return {
+          movementKey: movement.key,
+          movementRowNumber: movement.rowNumber,
+          movementDate: movement.date,
+          movementName: movement.fundName ?? '',
+          movementAlias: normalizeFund(movement.fundName ?? ''),
+          movementCategory: movement.category,
+          movementAmount: movement.amount,
+          signMatches,
+          amountMatches,
+          dateMatches,
+          dateDistanceDays,
+          nameExact,
+          nameScore,
+          constrained:
+            signMatches && amountMatches && dateMatches,
+        };
+      })
+      .sort((left, right) =>
+        Number(right.constrained) - Number(left.constrained) ||
+        right.nameScore - left.nameScore ||
+        left.dateDistanceDays - right.dateDistanceDays ||
+        left.movementRowNumber - right.movementRowNumber,
+      );
+    diagnostics.push({
+      operationKey: operation.key,
+      operationRowNumber: operation.sourceRowNumber ?? operation.rowNumber,
+      operationDate: operation.date,
+      operationName: operation.fundName,
+      operationAlias: normalizeFund(operation.fundName),
+      operationKind: operation.kind,
+      operationAmount:
+        operation.eurCashAmount ?? operation.grossAmount,
+      operationCurrency: operation.fundCurrency ?? 'EUR',
+      currencyConfirmed: operation.currencyConfirmed,
+      candidates: candidateDiagnostics,
+    });
     const exact = constrained.filter((movement) =>
       normalizeFund(operation.fundName) === normalizeFund(movement.fundName!),
     );
@@ -693,6 +763,7 @@ function findCashMatchCandidates(
     candidates,
     ambiguousOperationKeys,
     ambiguousMovementKeys,
+    diagnostics,
   };
 }
 
@@ -994,7 +1065,17 @@ export function mapToActivities(input: {
       .find(({ movement: candidateMovement }) =>
         candidateMovement.key === movement.key,
       );
-    if (candidate) cashMatches.set(operationKey, candidate);
+    if (candidate) {
+      cashMatches.set(operationKey, candidate);
+      const diagnostic = cashMatchSearch.diagnostics.find(
+        (row) => row.operationKey === operationKey,
+      );
+      if (diagnostic) {
+        diagnostic.matchedMovementKey = movement.key;
+        diagnostic.matchingMethod = candidate.matchingMethod;
+        diagnostic.matchingScore = candidate.nameScore;
+      }
+    }
   }
 
   for (const operation of remainingOperations) {
@@ -1255,6 +1336,7 @@ export function mapToActivities(input: {
         boundaryTransferReviews: sortedGroups.filter((group) =>
           group.reviewReason?.includes('report boundary'),
         ).length,
+        cashMatchDiagnostics: cashMatchSearch.diagnostics,
       },
     },
   };
@@ -1317,6 +1399,7 @@ function emptyMapperDiagnostics(
     fuzzyAliasCashMatches: 0,
     ambiguousCashMatches: 0,
     boundaryTransferReviews: 0,
+    cashMatchDiagnostics: [],
   };
 }
 

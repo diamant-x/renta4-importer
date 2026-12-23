@@ -165,6 +165,24 @@ describe('Renta 4 activity mapping', () => {
       fuzzyAliasCashMatches: 0,
       unmatchedCashMovements: 0,
     });
+    expect(result.diagnostics.mapper.cashMatchDiagnostics?.[0]).toMatchObject({
+      operationName,
+      operationAmount: 200,
+      operationCurrency: 'EUR',
+      currencyConfirmed: true,
+      matchedMovementKey: 'purchase',
+      matchingMethod: 'exact-alias',
+      candidates: [
+        expect.objectContaining({
+          movementName: movementName,
+          signMatches: true,
+          amountMatches: true,
+          dateMatches: true,
+          nameExact: true,
+          constrained: true,
+        }),
+      ],
+    });
   });
 
   it.each([

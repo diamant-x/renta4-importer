@@ -91,6 +91,40 @@ export interface MapperDiagnostics {
   fuzzyAliasCashMatches?: number;
   ambiguousCashMatches?: number;
   boundaryTransferReviews?: number;
+  cashMatchDiagnostics?: CashMatchDiagnostic[];
+}
+
+export interface CashMatchCandidateDiagnostic {
+  movementKey: string;
+  movementRowNumber: number;
+  movementDate: string;
+  movementName: string;
+  movementAlias: string;
+  movementCategory: CashMovement['category'];
+  movementAmount: number;
+  signMatches: boolean;
+  amountMatches: boolean;
+  dateMatches: boolean;
+  dateDistanceDays: number;
+  nameExact: boolean;
+  nameScore: number;
+  constrained: boolean;
+}
+
+export interface CashMatchDiagnostic {
+  operationKey: string;
+  operationRowNumber: number;
+  operationDate: string;
+  operationName: string;
+  operationAlias: string;
+  operationKind: OperationKind;
+  operationAmount: number;
+  operationCurrency: string;
+  currencyConfirmed: boolean;
+  matchedMovementKey?: string;
+  matchingMethod?: CashMatchMethod;
+  matchingScore?: number;
+  candidates: CashMatchCandidateDiagnostic[];
 }
 
 export interface MappingDiagnostics {
