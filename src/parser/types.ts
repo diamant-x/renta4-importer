@@ -87,6 +87,10 @@ export interface MapperDiagnostics {
   crossCurrencyConversionCandidates?: number;
   blockedCrossCurrencyConversions?: number;
   periodCompatibility?: PeriodCompatibility;
+  exactAliasCashMatches?: number;
+  fuzzyAliasCashMatches?: number;
+  ambiguousCashMatches?: number;
+  boundaryTransferReviews?: number;
 }
 
 export interface MappingDiagnostics {
@@ -182,6 +186,27 @@ export interface TransferMetadata {
   matchingWindowDays: number;
   matchingMethod: 'global-one-to-one';
   confidence: 'high' | 'medium';
+}
+
+export type CashMatchMethod =
+  | 'exact-alias'
+  | 'unique-constrained-fuzzy';
+
+export interface CashMatchMetadata {
+  operationDate: string;
+  movementDate: string;
+  movementRowNumber: number;
+  movementRecordId: string;
+  matchingWindowDays: 3;
+  matchingMethod: CashMatchMethod;
+  confidence: 'high' | 'medium';
+  nameScore: number;
+  scoreMargin?: number;
+  dateDistanceDays: number;
+  candidateCount: number;
+  eurAmount: number;
+  operationAlias: string;
+  movementAlias: string;
 }
 
 export function activityTypeLabel(type: ActivityType): string {

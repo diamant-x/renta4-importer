@@ -144,6 +144,22 @@ function DiagnosticsPanel({ mapping }: { mapping?: MappingResult }) {
           mapping.diagnostics.mapper.unmatchedCashMovements,
         ],
         [
+          'Exact-alias cash matches',
+          mapping.diagnostics.mapper.exactAliasCashMatches ?? 0,
+        ],
+        [
+          'Constrained-fuzzy cash matches',
+          mapping.diagnostics.mapper.fuzzyAliasCashMatches ?? 0,
+        ],
+        [
+          'Ambiguous cash candidates',
+          mapping.diagnostics.mapper.ambiguousCashMatches ?? 0,
+        ],
+        [
+          'Boundary transfer reviews',
+          mapping.diagnostics.mapper.boundaryTransferReviews ?? 0,
+        ],
+        [
           'ISIN-backed operations',
           mapping.diagnostics.mapper.isinBackedOperations ?? 0,
         ],
@@ -209,6 +225,25 @@ function DiagnosticsPanel({ mapping }: { mapping?: MappingResult }) {
         )}
       </div>
     </details>
+  );
+}
+
+function PartialPeriodWarning({ mapping }: { mapping: MappingResult }) {
+  if (mapping.diagnostics.parser.periodCompatibility !== 'PARTIAL_OVERLAP') {
+    return null;
+  }
+  return (
+    <Alert className="mb-4">
+      <Icons.AlertCircle className="h-4 w-4" />
+      <AlertTitle>Partially overlapping report periods</AlertTitle>
+      <AlertDescription>
+        Operations cover {formatRange(mapping.diagnostics.parser.operationsDateRange)}
+        {' '}but the statement covers {formatRange(mapping.diagnostics.parser.statementDateRange)}.
+        {' '}Boundary transfer legs may be missing. Review every edge row and Wealthfolio
+        duplicate check before import; occurrence-based source IDs can shift in a
+        re-export that starts mid-series.
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -627,6 +662,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                 </AlertDescription>
               </Alert>
             )}
+            <PartialPeriodWarning mapping={mapping} />
             <DiagnosticsPanel mapping={mapping} />
             <FundResolution
               ctx={ctx}
@@ -663,6 +699,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
               </Alert>
             )}
             <DiagnosticsPanel mapping={mapping} />
+            <PartialPeriodWarning mapping={mapping} />
             {mapping.diagnostics.parser.periodCompatibility === 'DISJOINT' && (
               <Alert variant="error" className="mb-4">
                 <Icons.AlertCircle className="h-4 w-4" />

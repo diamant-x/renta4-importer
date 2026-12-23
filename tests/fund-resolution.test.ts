@@ -9,7 +9,11 @@ import {
 } from '../src/fund-resolution';
 import { FUNDFACTS_SECRET, parseFundFactsResults, searchFundFacts } from '../src/fund-search';
 import { selectValidatedActivities } from '../src/import-selection';
-import { uniqueFundIdentities } from '../src/fund-identity';
+import {
+  fundAliasSimilarity,
+  normalizeFundAlias,
+  uniqueFundIdentities,
+} from '../src/fund-identity';
 import type { ActivityDraft, OperationRow, ReviewGroup } from '../src/parser/types';
 
 const source: ActivityDraft = {
@@ -47,6 +51,69 @@ const conversion: ReviewGroup = {
 };
 
 describe('fund identity decisions', () => {
+  it('canonicalizes quotes and embedded currency markers without losing fund suffixes', () => {
+    const pairs = [
+      [
+        'SEILERN WORLD GROWTH "UR" (EUR)',
+        'SEILERN WORLD GROWTH UR (EUR)',
+      ],
+      [
+        'POLAR CAP GLB TECHNO "R" (EUR) D',
+        'POLAR CAP GLB TECHNO R (EUR) D',
+      ],
+      [
+        'COMGEST GROWTH EUROPE OPPORT "EUR"',
+        'COMGEST GROWTH EUROPE OPPORT EUR',
+      ],
+      [
+        'POLAR-CAP GLB INSURANCE “E” (USD): A',
+        'POLAR CAP GLB INSURANCE E (USD) A',
+      ],
+    ];
+
+    for (const [left, right] of pairs) {
+      expect(normalizeFundAlias(left!)).toBe(normalizeFundAlias(right!));
+    }
+    expect(normalizeFundAlias('THREADNEEDLE (LUX) GLOBAL'))
+      .toContain('lux');
+  });
+
+  it('scores broker abbreviations while rejecting distinct share classes', () => {
+    const aliases = [
+      [
+        'DPAM B EQUITIES NEWG "B" (EUR)',
+        'DPAM INV B EQ NEWGEMS SUSTAINABLE B',
+      ],
+      [
+        'BNP PARIBAS ENERGY TRANSITION "C"(EUR)A',
+        'BNP ENERGY TRANSITION C (EUR) ACC',
+      ],
+      [
+        'CT (LUX) I GLOBAL SM "AE" (EUR)',
+        'THREADNEEDLE (LUX) GL SMALL CO AE (EUR',
+      ],
+      [
+        'AB SICAV I - SUSTAINA "A" (EUR) A',
+        'AB FCP I - SUSTAINABL A (EUR)',
+      ],
+      [
+        'GROUPAMA AVENIR EURO "N" (EUR) ACC',
+        'GROUPAMA AVENIR EURO N (EUR)',
+      ],
+    ];
+
+    for (const [operationName, movementName] of aliases) {
+      expect(fundAliasSimilarity(operationName!, movementName!).score)
+        .toBeGreaterThanOrEqual(0.72);
+    }
+    expect(
+      fundAliasSimilarity(
+        'SEILERN WORLD GROWTH "A" (EUR)',
+        'SEILERN WORLD GROWTH B (EUR)',
+      ).score,
+    ).toBe(0);
+  });
+
   it('keeps distinct share classes and exact labels instead of merging lookalikes', () => {
     expect(fundNames([
       { fundName: 'Example "A" (EUR)' },

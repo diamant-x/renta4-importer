@@ -104,6 +104,199 @@ function transfer(
 }
 
 describe('Renta 4 activity mapping', () => {
+  it.each([
+    [
+      'SEILERN WORLD GROWTH "UR" (EUR)',
+      'SEILERN WORLD GROWTH UR (EUR)',
+    ],
+    [
+      'POLAR CAP GLB TECHNO "R" (EUR) D',
+      'POLAR CAP GLB TECHNO R (EUR) D',
+    ],
+    [
+      'COMGEST GROWTH EUROPE OPPORT "EUR"',
+      'COMGEST GROWTH EUROPE OPPORT EUR',
+    ],
+    [
+      'POLAR CAP GLB INSURANCE "E" (EUR)',
+      'POLAR CAP GLB INSURANCE E (EUR)',
+    ],
+  ])('matches the quoted 2021 alias %s without a paired review row', (
+    operationName,
+    movementName,
+  ) => {
+    const buy = integratedOperation(
+      `buy-${operationName}`,
+      operationName,
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2021-08-18',
+      2,
+      100,
+      200,
+      200,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash('purchase', 'purchase', '2021-08-18', -200, movementName),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]).toMatchObject({
+      category: 'BUY',
+      isDraft: false,
+      importable: true,
+    });
+    expect(result.groups[0]?.activities[0]?.metadata).toMatchObject({
+      cashMatch: {
+        matchingMethod: 'exact-alias',
+        confidence: 'high',
+        eurAmount: 200,
+      },
+    });
+    expect(result.diagnostics.mapper).toMatchObject({
+      matchedCashTrades: 1,
+      exactAliasCashMatches: 1,
+      fuzzyAliasCashMatches: 0,
+      unmatchedCashMovements: 0,
+    });
+  });
+
+  it.each([
+    [
+      'DPAM B EQUITIES NEWG "B" (EUR)',
+      'DPAM INV B EQ NEWGEMS SUSTAINABLE B',
+    ],
+    [
+      'BNP PARIBAS ENERGY TRANSITION "C"(EUR)A',
+      'BNP ENERGY TRANSITION C (EUR) ACC',
+    ],
+    [
+      'CT (LUX) I GLOBAL SM "AE" (EUR)',
+      'THREADNEEDLE (LUX) GL SMALL CO AE (EUR',
+    ],
+    [
+      'AB SICAV I - SUSTAINA "A" (EUR) A',
+      'AB FCP I - SUSTAINABL A (EUR)',
+    ],
+    [
+      'GROUPAMA AVENIR EURO "N" (EUR) ACC',
+      'GROUPAMA AVENIR EURO N (EUR)',
+    ],
+  ])('matches the constrained broker abbreviation %s', (
+    operationName,
+    movementName,
+  ) => {
+    const buy = integratedOperation(
+      `buy-${operationName}`,
+      operationName,
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2021-09-01',
+      2,
+      100,
+      200,
+      200,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash('purchase', 'purchase', '2021-09-02', -200, movementName),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups.filter((group) => group.category === 'BUY')).toHaveLength(1);
+    expect(result.groups[0]?.activities[0]?.metadata).toMatchObject({
+      cashMatch: {
+        matchingMethod: 'unique-constrained-fuzzy',
+        dateDistanceDays: 1,
+        eurAmount: 200,
+      },
+    });
+    expect(result.diagnostics.mapper).toMatchObject({
+      matchedCashTrades: 1,
+      exactAliasCashMatches: 0,
+      fuzzyAliasCashMatches: 1,
+      ambiguousCashMatches: 0,
+    });
+  });
+
+  it('leaves tied fuzzy candidates unmatched without reusing either cash row', () => {
+    const buy = integratedOperation(
+      'buy',
+      'DWS GLOBAL NEWG "A" (EUR)',
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2021-09-01',
+      2,
+      100,
+      200,
+      200,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash('purchase-1', 'purchase', '2021-09-01', -200, 'DWS INV GLB NEWGEMS A'),
+        cash('purchase-2', 'purchase', '2021-09-01', -200, 'DWS INV GLB NEWGEMS A'),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups.filter((group) => group.category === 'Unmatched BUY'))
+      .toHaveLength(1);
+    expect(result.groups.filter((group) =>
+      group.category === 'Unmatched fund cash movement',
+    )).toHaveLength(2);
+    expect(result.groups.every((group) =>
+      !group.importable || group.isDraft,
+    )).toBe(true);
+    expect(result.groups[0]?.reviewReason).toContain('too close');
+    expect(result.diagnostics.mapper.matchedCashTrades).toBe(0);
+  });
+
+  it('does not fuzzy-match a close name with a different share class', () => {
+    const buy = integratedOperation(
+      'buy',
+      'SAMPLE WORLD GROWTH "A" (EUR)',
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2021-09-01',
+      2,
+      100,
+      200,
+      200,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash(
+          'purchase',
+          'purchase',
+          '2021-09-01',
+          -200,
+          'SAMPLE WORLD GROWTH B',
+        ),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.diagnostics.mapper.matchedCashTrades).toBe(0);
+    expect(result.groups.filter((group) => group.category === 'Unmatched BUY'))
+      .toHaveLength(1);
+  });
+
   it('creates a same-arrival-date conversion and retains both original dates in metadata', () => {
     const result = mapToActivities({
       operations: [
@@ -214,6 +407,114 @@ describe('Renta 4 activity mapping', () => {
 
     expect(atLimit.groups.some((group) => group.category === 'Fund conversion')).toBe(true);
     expect(outsideLimit.groups.some((group) => group.category === 'Fund conversion')).toBe(false);
+  });
+
+  it('keeps year-end outgoing legs as explicit non-importable boundary reviews', () => {
+    const operations = [750, 1000, 200].map((amount, index) =>
+      operation(
+        `sell-${index}`,
+        'AB SICAV I - SUSTAINA "A" (EUR) A',
+        'SELL',
+        '2021-12-31',
+        amount / 10,
+        amount,
+      ),
+    );
+    const result = mapToActivities({
+      operations,
+      cashMovements: [],
+      transfers: [],
+      issues: [],
+      parserDiagnostics: {
+        operations: 3,
+        transferOut: 3,
+        transferIn: 0,
+        cashBuys: 0,
+        cashSells: 0,
+        cashMovements: 0,
+        statementTransfers: 0,
+        issues: 0,
+        operationsDateRange: {
+          from: '2021-12-31',
+          to: '2021-12-31',
+        },
+        statementDateRange: {
+          from: '2021-01-01',
+          to: '2021-12-31',
+        },
+      },
+    });
+
+    const reviews = result.groups.filter(
+      (group) => group.category === 'Unmatched fund transfer operation',
+    );
+    expect(reviews).toHaveLength(3);
+    expect(reviews.every((group) =>
+      !group.importable &&
+      group.reviewReason?.includes('report boundary') &&
+      group.reviewReason?.includes('destination TRANSFER_IN/arrival leg'),
+    )).toBe(true);
+    expect(result.diagnostics.mapper.boundaryTransferReviews).toBe(3);
+    expect(result.groups.some(
+      (group) => group.category === 'SELL' ||
+        group.category === 'Unmatched SELL',
+    )).toBe(false);
+  });
+
+  it('pairs a buffered following-year arrival as a complete conversion', () => {
+    const source = operation(
+      'sell',
+      'SAMPLE SOURCE FUND',
+      'SELL',
+      '2021-12-31',
+      4,
+      400,
+    );
+    const destination = operation(
+      'buy',
+      'SAMPLE DESTINATION FUND',
+      'BUY',
+      '2022-01-03',
+      5,
+      400,
+    );
+    const result = mapToActivities({
+      operations: [source, destination],
+      cashMovements: [],
+      transfers: [
+        transfer(
+          'switch',
+          source.fundName,
+          destination.fundName,
+          '2022-01-03',
+          400,
+        ),
+      ],
+      issues: [],
+      parserDiagnostics: {
+        operations: 2,
+        transferOut: 1,
+        transferIn: 1,
+        cashBuys: 0,
+        cashSells: 0,
+        cashMovements: 0,
+        statementTransfers: 1,
+        issues: 0,
+        operationsDateRange: {
+          from: '2021-12-31',
+          to: '2022-01-03',
+        },
+        statementDateRange: {
+          from: '2021-12-31',
+          to: '2022-01-03',
+        },
+      },
+    });
+
+    expect(result.groups.filter(
+      (group) => group.category === 'Fund conversion',
+    )).toHaveLength(1);
+    expect(result.diagnostics.mapper.boundaryTransferReviews).toBe(0);
   });
 
   it('keeps duplicate same-day candidates as separate drafts and blocks unmatched cash trades', () => {
