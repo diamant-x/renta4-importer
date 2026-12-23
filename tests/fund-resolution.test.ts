@@ -9,7 +9,12 @@ import {
 } from '../src/fund-resolution';
 import { FUNDFACTS_SECRET, parseFundFactsResults, searchFundFacts } from '../src/fund-search';
 import { selectValidatedActivities } from '../src/import-selection';
-import type { ActivityDraft, ReviewGroup } from '../src/parser/types';
+import {
+  fundAliasSimilarity,
+  normalizeFundAlias,
+  uniqueFundIdentities,
+} from '../src/fund-identity';
+import type { ActivityDraft, OperationRow, ReviewGroup } from '../src/parser/types';
 
 const source: ActivityDraft = {
   activityType: 'ADJUSTMENT',
@@ -46,6 +51,69 @@ const conversion: ReviewGroup = {
 };
 
 describe('fund identity decisions', () => {
+  it('canonicalizes quotes and embedded currency markers without losing fund suffixes', () => {
+    const pairs = [
+      [
+        'SEILERN WORLD GROWTH "UR" (EUR)',
+        'SEILERN WORLD GROWTH UR (EUR)',
+      ],
+      [
+        'POLAR CAP GLB TECHNO "R" (EUR) D',
+        'POLAR CAP GLB TECHNO R (EUR) D',
+      ],
+      [
+        'COMGEST GROWTH EUROPE OPPORT "EUR"',
+        'COMGEST GROWTH EUROPE OPPORT EUR',
+      ],
+      [
+        'POLAR-CAP GLB INSURANCE “E” (USD): A',
+        'POLAR CAP GLB INSURANCE E (USD) A',
+      ],
+    ];
+
+    for (const [left, right] of pairs) {
+      expect(normalizeFundAlias(left!)).toBe(normalizeFundAlias(right!));
+    }
+    expect(normalizeFundAlias('THREADNEEDLE (LUX) GLOBAL'))
+      .toContain('lux');
+  });
+
+  it('scores broker abbreviations while rejecting distinct share classes', () => {
+    const aliases = [
+      [
+        'DPAM B EQUITIES NEWG "B" (EUR)',
+        'DPAM INV B EQ NEWGEMS SUSTAINABLE B',
+      ],
+      [
+        'BNP PARIBAS ENERGY TRANSITION "C"(EUR)A',
+        'BNP ENERGY TRANSITION C (EUR) ACC',
+      ],
+      [
+        'CT (LUX) I GLOBAL SM "AE" (EUR)',
+        'THREADNEEDLE (LUX) GL SMALL CO AE (EUR',
+      ],
+      [
+        'AB SICAV I - SUSTAINA "A" (EUR) A',
+        'AB FCP I - SUSTAINABL A (EUR)',
+      ],
+      [
+        'GROUPAMA AVENIR EURO "N" (EUR) ACC',
+        'GROUPAMA AVENIR EURO N (EUR)',
+      ],
+    ];
+
+    for (const [operationName, movementName] of aliases) {
+      expect(fundAliasSimilarity(operationName!, movementName!).score)
+        .toBeGreaterThanOrEqual(0.72);
+    }
+    expect(
+      fundAliasSimilarity(
+        'SEILERN WORLD GROWTH "A" (EUR)',
+        'SEILERN WORLD GROWTH B (EUR)',
+      ).score,
+    ).toBe(0);
+  });
+
   it('keeps distinct share classes and exact labels instead of merging lookalikes', () => {
     expect(fundNames([
       { fundName: 'Example "A" (EUR)' },
@@ -112,6 +180,80 @@ describe('fund identity decisions', () => {
     };
     expect(sharedDecisionNames('first', decisions)).toEqual(['second']);
     expect(sharedDecisionNames('third', decisions)).toEqual([]);
+  });
+
+  it('keeps identical names with different ISINs and currencies as distinct identities', () => {
+    const identities = uniqueFundIdentities([
+      {
+        sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+        fundName: 'SAMPLE FUND "A"',
+        fundIsin: 'IE00B4L5Y983',
+        fundCurrency: 'EUR',
+        date: '2026-01-01',
+      },
+      {
+        sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+        fundName: 'SAMPLE FUND "A"',
+        fundIsin: 'IE00B3RBWM25',
+        fundCurrency: 'EUR',
+        date: '2026-01-02',
+      },
+      {
+        sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+        fundName: 'SAMPLE FUND "A"',
+        fundIsin: 'IE00B3RBWM25',
+        fundCurrency: 'EUR',
+        date: '2026-01-03',
+      },
+    ] as OperationRow[]);
+
+    expect(identities).toHaveLength(2);
+    expect(identities.map(({ fundIsin }) => fundIsin)).toEqual(
+      expect.arrayContaining(['IE00B4L5Y983', 'IE00B3RBWM25']),
+    );
+  });
+
+  it('applies ISIN and existing-asset decisions by identity without rewriting USD quote currency', () => {
+    const fundIdentity = {
+      key: 'INTEGRATED_FUND_STATEMENT|LU0225737302|USD',
+      fundName: 'US ADVANTAGE "A" ACC',
+      fundIsin: 'LU0225737302',
+      fundCurrency: 'USD',
+      sourceFormat: 'INTEGRATED_FUND_STATEMENT' as const,
+    };
+    const activity = {
+      ...source,
+      symbol: 'LU0225737302',
+      symbolName: fundIdentity.fundName,
+      currency: 'USD',
+      quoteCcy: 'USD',
+      fundIdentity,
+    };
+    const manual = applyFundDecision(activity, {
+      [fundIdentity.key]: {
+        kind: 'isin',
+        isin: fundIdentity.fundIsin,
+      },
+    });
+    expect(manual).toMatchObject({
+      symbol: 'LU0225737302',
+      currency: 'USD',
+      quoteCcy: 'USD',
+    });
+    expect('fundIdentity' in manual).toBe(false);
+
+    const existing = applyFundDecision(activity, {
+      [fundIdentity.key]: {
+        kind: 'asset',
+        assetId: 'existing-usd-asset',
+        symbol: 'EXISTING',
+      },
+    });
+    expect(existing).toMatchObject({
+      symbol: '',
+      assetId: 'existing-usd-asset',
+    });
+    expect(existing.quoteMode).toBeUndefined();
   });
 });
 

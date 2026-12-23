@@ -10,10 +10,11 @@ import {
 import type { FundDecision, FundDecisions } from '../fund-resolution';
 import { FUNDFACTS_SECRET, searchFundFacts } from '../fund-search';
 import type { FundCandidate } from '../fund-search';
+import type { FundIdentity } from '../parser/types';
 
 interface FundResolutionProps {
   ctx: AddonContext;
-  names: string[];
+  identities: FundIdentity[];
   initialSymbols: Record<string, string>;
   decisions: FundDecisions;
   onDecision: (name: string, decision?: FundDecision) => void;
@@ -29,10 +30,13 @@ interface SearchState {
 }
 
 export function FundResolution({
-  ctx, names, initialSymbols, decisions, onDecision, onBack, onContinue,
+  ctx, identities, initialSymbols, decisions, onDecision, onBack, onContinue,
 }: FundResolutionProps) {
   const [rows, setRows] = useState<Record<string, SearchState>>(() =>
-    Object.fromEntries(names.map((name) => [name, { query: name }])),
+    Object.fromEntries(identities.map((identity) => [
+      identity.key,
+      { query: identity.fundIsin ?? identity.fundName },
+    ])),
   );
   const [manual, setManual] = useState<Record<string, string>>({});
   const [apiKey, setApiKey] = useState('');
@@ -48,10 +52,16 @@ export function FundResolution({
     return () => { active = false; };
   }, [ctx]);
 
-  const updateRow = (name: string, patch: Partial<SearchState>) => {
+  const updateRow = (key: string, patch: Partial<SearchState>) => {
     setRows((current) => ({
       ...current,
-      [name]: { ...(current[name] ?? { query: name }), ...patch },
+      [key]: {
+        ...(current[key] ?? {
+          query:
+            identities.find((identity) => identity.key === key)?.fundName ?? key,
+        }),
+        ...patch,
+      },
     }));
   };
 
@@ -88,22 +98,26 @@ export function FundResolution({
     }
   };
 
-  const lookup = async (name: string) => {
+  const lookup = async (key: string) => {
     if (!keySaved) {
-      updateRow(name, { message: 'Save a FundFacts API key before searching.' });
+      updateRow(key, { message: 'Save a FundFacts API key before searching.' });
       return;
     }
-    updateRow(name, { message: 'Searching FundFacts…', candidates: undefined });
+    updateRow(key, { message: 'Searching FundFacts…', candidates: undefined });
     try {
-      const candidates = await searchFundFacts(ctx.api.network, rows[name]?.query ?? name);
-      updateRow(name, {
+      const identity = identities.find((candidate) => candidate.key === key);
+      const candidates = await searchFundFacts(
+        ctx.api.network,
+        rows[key]?.query ?? identity?.fundIsin ?? identity?.fundName ?? '',
+      );
+      updateRow(key, {
         candidates,
         message: candidates.length
           ? 'Review the share class and confirm a candidate.'
           : 'No results. Try a shorter name or enter an ISIN or custom symbol.',
       });
     } catch (error) {
-      updateRow(name, {
+      updateRow(key, {
         message: error instanceof Error && error.message.startsWith('FundFacts')
           ? error.message
           : 'FundFacts search failed. Check connectivity and try again.',
@@ -111,44 +125,44 @@ export function FundResolution({
     }
   };
 
-  const runLookup = async (namesToSearch: string[]) => {
+  const runLookup = async (keysToSearch: string[]) => {
     setBusy(true);
     try {
-      for (const name of namesToSearch) await lookup(name);
+      for (const key of keysToSearch) await lookup(key);
     } finally {
       setBusy(false);
     }
   };
 
-  const searchAssets = async (name: string) => {
-    const query = rows[name]?.query.trim();
+  const searchAssets = async (key: string) => {
+    const query = rows[key]?.query.trim();
     if (!query) {
-      updateRow(name, { message: 'Enter a search term.' });
+      updateRow(key, { message: 'Enter a search term.' });
       return;
     }
     setBusy(true);
-    updateRow(name, { message: 'Searching Wealthfolio…', assets: undefined });
+    updateRow(key, { message: 'Searching Wealthfolio…', assets: undefined });
     try {
       const results = await ctx.api.market.searchTicker(query);
       const assets = results.filter((result) => result.isExisting && result.existingAssetId);
-      updateRow(name, {
+      updateRow(key, {
         assets,
         message: assets.length ? 'Select an existing asset.' : 'No existing assets found.',
       });
     } catch {
-      updateRow(name, { message: 'Wealthfolio asset search failed. Try again.' });
+      updateRow(key, { message: 'Wealthfolio asset search failed. Try again.' });
     } finally {
       setBusy(false);
     }
   };
 
-  const useIsin = (name: string, input: string) => {
+  const useIsin = (key: string, input: string) => {
     if (!isValidIsin(input)) {
-      updateRow(name, { message: 'Enter a valid 12-character ISIN with a valid check digit.' });
+      updateRow(key, { message: 'Enter a valid 12-character ISIN with a valid check digit.' });
       return;
     }
-    onDecision(name, { kind: 'isin', isin: normalizeIsin(input) });
-    updateRow(name, { message: 'ISIN selected. Verify it identifies the exact share class.' });
+    onDecision(key, { kind: 'isin', isin: normalizeIsin(input) });
+    updateRow(key, { message: 'ISIN selected. Verify it identifies the exact share class.' });
   };
 
   return (
@@ -179,7 +193,7 @@ export function FundResolution({
             </label>
             <Button variant="secondary" onClick={saveKey} disabled={busy}>Save key</Button>
             {keySaved && <Button variant="secondary" onClick={removeKey} disabled={busy}>Remove key</Button>}
-            <Button variant="secondary" onClick={() => runLookup(names)} disabled={busy || !keySaved || names.length === 0}>
+            <Button variant="secondary" onClick={() => runLookup(identities.map((identity) => identity.key))} disabled={busy || !keySaved || identities.length === 0}>
               Search all funds
             </Button>
           </div>
@@ -195,15 +209,39 @@ export function FundResolution({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {names.length === 0 && <p>No fund operations were found. You can continue to review cash activities.</p>}
-          {names.map((name) => {
-            const row = rows[name] ?? { query: name };
-            const input = manual[name] ?? initialSymbols[name] ?? '';
-            const sharedNames = sharedDecisionNames(name, decisions);
+          {identities.length === 0 && <p>No fund operations were found. You can continue to review cash activities.</p>}
+          {identities.map((identity) => {
+            const { key, fundName: name } = identity;
+            const row = rows[key] ?? {
+              query: identity.fundIsin ?? name,
+            };
+            const input =
+              manual[key] ??
+              identity.fundIsin ??
+              initialSymbols[key] ??
+              '';
+            const sharedNames = sharedDecisionNames(key, decisions).map(
+              (sharedKey) =>
+                identities.find((candidate) => candidate.key === sharedKey)
+                  ?.fundName ?? sharedKey,
+            );
             return (
-              <section className="r4-fund" key={name}>
+              <section className="r4-fund" key={key}>
                 <h3>{name}</h3>
-                <p className="r4-hint">Selected: <strong>{decisionLabel(decisions[name])}</strong></p>
+                <p className="r4-hint">
+                  {identity.fundManager && <>Manager: <strong>{identity.fundManager}</strong> · </>}
+                  Currency: <strong>{identity.fundCurrency || 'not reported'}</strong> · Source: <strong>{identity.sourceFormat}</strong>
+                </p>
+                <p className="r4-hint">
+                  Broker ISIN:{' '}
+                  <strong>{identity.fundIsin ?? 'not reported'}</strong>
+                  {identity.fundIsin && isValidIsin(identity.fundIsin)
+                    ? ' · Suggested and check-digit validated'
+                    : identity.fundIsin
+                      ? ' · Invalid check digit'
+                      : ''}
+                </p>
+                <p className="r4-hint">Selected: <strong>{decisionLabel(decisions[key])}</strong></p>
                 {sharedNames.length > 0 && (
                   <p className="r4-hint" role="status">
                     This identity is also selected for {sharedNames.join(', ')}. Confirm these are the same share class.
@@ -213,10 +251,10 @@ export function FundResolution({
                   <label>
                     <span>Search text</span>
                     <input aria-label={`Search text for ${name}`} value={row.query} disabled={busy}
-                      onChange={(event) => updateRow(name, { query: event.currentTarget.value, candidates: undefined, assets: undefined, message: undefined })} />
+                        onChange={(event) => updateRow(key, { query: event.currentTarget.value, candidates: undefined, assets: undefined, message: undefined })} />
                   </label>
-                  <Button variant="secondary" onClick={() => runLookup([name])} disabled={busy || !keySaved}>Search FundFacts</Button>
-                  <Button variant="secondary" onClick={() => searchAssets(name)} disabled={busy}>Find existing asset</Button>
+                    <Button variant="secondary" onClick={() => runLookup([key])} disabled={busy || !keySaved}>Search FundFacts</Button>
+                    <Button variant="secondary" onClick={() => searchAssets(key)} disabled={busy}>Find existing asset</Button>
                 </div>
                 {row.message && <p className="r4-hint" role="status">{row.message}</p>}
                 {row.candidates && row.candidates.length > 0 && (
@@ -228,7 +266,7 @@ export function FundResolution({
                           <small>{[candidate.issuer, candidate.shareClass, candidate.currency, candidate.income].filter(Boolean).join(' · ') || 'Share-class details unavailable'}</small>
                           <small>{candidate.reasons.join(' · ')}</small>
                         </div>
-                        <Button variant="secondary" disabled={busy} onClick={() => useIsin(name, candidate.isin)}>Select ISIN</Button>
+                        <Button variant="secondary" disabled={busy} onClick={() => useIsin(key, candidate.isin)}>Select ISIN</Button>
                       </li>
                     ))}
                   </ul>
@@ -240,8 +278,8 @@ export function FundResolution({
                         <span>{asset.longName || asset.shortName} · {asset.symbol} · {asset.currency || 'currency unknown'}</span>
                         <Button variant="secondary" disabled={busy} onClick={() => {
                           if (asset.existingAssetId) {
-                            onDecision(name, { kind: 'asset', assetId: asset.existingAssetId, symbol: asset.symbol });
-                            updateRow(name, { message: 'Existing asset selected. Confirm it is the correct share class.' });
+                            onDecision(key, { kind: 'asset', assetId: asset.existingAssetId, symbol: asset.symbol });
+                            updateRow(key, { message: 'Existing asset selected. Confirm it is the correct share class.' });
                           }
                         }}>Select asset</Button>
                       </li>
@@ -252,18 +290,18 @@ export function FundResolution({
                   <label>
                     <span>Manual ISIN or custom symbol</span>
                     <input aria-label={`ISIN or custom symbol for ${name}`} value={input} disabled={busy}
-                      onChange={(event) => setManual((current) => ({ ...current, [name]: event.currentTarget.value }))} />
+                      onChange={(event) => setManual((current) => ({ ...current, [key]: event.currentTarget.value }))} />
                   </label>
-                  <Button variant="secondary" disabled={busy} onClick={() => useIsin(name, input)}>Use ISIN</Button>
+                  <Button variant="secondary" disabled={busy} onClick={() => useIsin(key, input)}>Use ISIN</Button>
                   <Button variant="secondary" disabled={busy} onClick={() => {
                     if (!input.trim()) {
-                      updateRow(name, { message: 'Enter a non-empty custom symbol.' });
+                      updateRow(key, { message: 'Enter a non-empty custom symbol.' });
                       return;
                     }
-                    onDecision(name, { kind: 'symbol', symbol: input.trim() });
-                    updateRow(name, { message: 'Custom manual-price symbol selected.' });
+                    onDecision(key, { kind: 'symbol', symbol: input.trim() });
+                    updateRow(key, { message: 'Custom manual-price symbol selected.' });
                   }}>Use custom symbol</Button>
-                  {decisions[name] && <Button variant="secondary" disabled={busy} onClick={() => onDecision(name)}>Clear</Button>}
+                  {decisions[key] && <Button variant="secondary" disabled={busy} onClick={() => onDecision(key)}>Clear</Button>}
                 </div>
               </section>
             );

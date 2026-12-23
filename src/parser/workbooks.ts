@@ -1,12 +1,22 @@
 import * as XLSX from '@e965/xlsx';
 import type {
   CashMovement,
+  DateRange,
+  FundIdentity,
   FundTransfer,
   OperationKind,
   OperationRow,
+  OperationsSourceFormat,
   ParserDiagnostics,
+  PeriodCompatibility,
   WorkbookIssue,
 } from './types';
+import {
+  fundIdentityKey,
+  isValidIsin,
+  normalizeFundAlias,
+  normalizeIsin,
+} from '../fund-identity';
 
 type Cell = unknown;
 type SheetRows = Cell[][];
@@ -112,6 +122,12 @@ function parseAmount(value: Cell): number | undefined {
   return Number.isFinite(amount) ? amount : undefined;
 }
 
+function parseOptionalZeroAmount(value: Cell): number | undefined {
+  const amount = parseAmount(value);
+  if (amount !== undefined) return amount;
+  return cellText(value) ? undefined : 0;
+}
+
 function parseDate(value: Cell): string | undefined {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     return [
@@ -171,20 +187,117 @@ function parseOperationKind(
   return undefined;
 }
 
-export function parseOperationsWorkbook(
-  buffer: ArrayBuffer,
-  reportCurrencyConfirmed = false,
-): {
+function parseIntegratedOperationKind(
+  label: string,
+): { direction: 'BUY' | 'SELL'; kind: OperationKind } | undefined {
+  switch (normalize(label)) {
+    case 'suscripcion':
+    case 'suscripcion nueva':
+      return { direction: 'BUY', kind: 'CASH_BUY' };
+    case 'reembolso':
+    case 'reembolso total':
+      return { direction: 'SELL', kind: 'CASH_SELL' };
+    case 't. entrada (i)':
+    case 't. entrada (i) nueva':
+      return { direction: 'BUY', kind: 'TRANSFER_IN' };
+    case 't. salida (i)':
+    case 't. salida (i) total':
+      return { direction: 'SELL', kind: 'TRANSFER_OUT' };
+    default:
+      return undefined;
+  }
+}
+
+interface OperationsParseResult {
   operations: OperationRow[];
   issues: WorkbookIssue[];
-} {
-  const sheet = findSheet(readWorkbook(buffer), 'Operaciones');
-  const header = findHeader(sheet, [
-    'Fecha',
-    'Tipo operación',
-    'Participaciones',
-    'Importe bruto',
-  ]);
+  sourceFormat: OperationsSourceFormat;
+  detectedManagers: string[];
+  fundIdentities: FundIdentity[];
+  valuationsIgnored: number;
+}
+
+function detectOperationsSource(
+  rows: SheetRows,
+): { sourceFormat: OperationsSourceFormat; header: ReturnType<typeof findHeader> } {
+  const integratedTitle = rows.slice(0, 100).some((row) =>
+    row.some((cell) =>
+      normalize(cellText(cell)).includes('extractos de fondos integrados'),
+    ),
+  );
+  try {
+    const header = findHeader(rows, [
+      'FECHA',
+      'CONCEPTO',
+      'PARTIS',
+      'VALOR PARTI.',
+      'IMP. BRUTO',
+      'EFECT. DIVISA',
+      'EFECT. EUR',
+    ]);
+    if (integratedTitle) {
+      return {
+        sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+        header,
+      };
+    }
+  } catch {
+    // Try the legacy schema below.
+  }
+  try {
+    return {
+      sourceFormat: 'LEGACY_OPERATIONS',
+      header: findHeader(rows, [
+        'Fecha',
+        'Tipo operación',
+        'Participaciones',
+        'Importe bruto',
+        'Estado',
+      ]),
+    };
+  } catch {
+    throw new Error(
+      'Unsupported operations workbook. Choose a Renta 4 "Listado de Operaciones de Fondos de Inversión" or "Extractos de Fondos Integrados" report.',
+    );
+  }
+}
+
+function fingerprintValue(value: number): string {
+  return (Math.round(value * 1e10) / 1e10).toFixed(10);
+}
+
+function canonicalOperationFingerprint(
+  operation: Pick<
+    OperationRow,
+    | 'date'
+    | 'fundName'
+    | 'fundCurrency'
+    | 'kind'
+    | 'quantity'
+    | 'grossAmount'
+    | 'nativeCashAmount'
+    | 'commission'
+    | 'withholding'
+  >,
+): string {
+  return [
+    operation.date,
+    normalizeFundAlias(operation.fundName),
+    (operation.fundCurrency ?? 'EUR').trim().toUpperCase(),
+    operation.kind,
+    fingerprintValue(operation.quantity),
+    fingerprintValue(operation.grossAmount),
+    fingerprintValue(operation.nativeCashAmount ?? operation.grossAmount),
+    fingerprintValue(Math.abs(operation.commission)),
+    fingerprintValue(Math.abs(operation.withholding)),
+  ].join('|');
+}
+
+function parseLegacyOperations(
+  sheet: SheetRows,
+  header: ReturnType<typeof findHeader>,
+  reportCurrencyConfirmed: boolean,
+): OperationsParseResult {
   const dateColumn = getColumn(header.columns, 'Fecha');
   const typeColumn = getColumn(header.columns, 'Tipo operación');
   const quantityColumn = getColumn(header.columns, 'Participaciones');
@@ -245,7 +358,8 @@ export function parseOperationsWorkbook(
         key: `incomplete-operation-${rowIndex + 1}`,
         date,
         category: 'Incomplete fund operation',
-        summary: 'This row has no usable fund, positive units, or gross amount.',
+        summary:
+          'This row has no usable fund, positive units, or gross amount.',
         amount: grossAmount,
       });
       continue;
@@ -255,7 +369,8 @@ export function parseOperationsWorkbook(
         key: `currency-operation-${rowIndex + 1}`,
         date,
         category: 'Unconfirmed fund currency',
-        summary: 'Gross currency and euro amounts differ or are missing; review currency and units manually.',
+        summary:
+          'Gross currency and euro amounts differ or are missing; review currency and units manually.',
         amount: grossAmount,
       });
       continue;
@@ -281,6 +396,13 @@ export function parseOperationsWorkbook(
       netAmountColumn === undefined
         ? undefined
         : parseAmount(row[netAmountColumn]);
+    const sourceFormat = 'LEGACY_OPERATIONS' as const;
+    const fundCurrency = 'EUR';
+    const identityKey = fundIdentityKey({
+      sourceFormat,
+      fundName: currentFund,
+      fundCurrency,
+    });
     const base = [
       date,
       normalize(currentFund),
@@ -291,26 +413,374 @@ export function parseOperationsWorkbook(
       commission,
       withholding,
     ].join('|');
+    const canonicalFingerprint = canonicalOperationFingerprint({
+      date,
+      fundName: currentFund,
+      fundCurrency,
+      kind: classification.kind,
+      quantity,
+      grossAmount,
+      nativeCashAmount: currencyAmount,
+      commission,
+      withholding,
+    });
 
     operations.push({
       key: occurrenceKey(base, occurrences, 'operation'),
       date,
       fundName: currentFund,
-      currencyConfirmed: reportCurrencyConfirmed || /\bEUR\b/i.test(currentFund),
+      fundCurrency,
+      sourceFormat,
+      fundIdentityKey: identityKey,
+      currencyConfirmed:
+        reportCurrencyConfirmed || /\bEUR\b/i.test(currentFund),
       direction: classification.direction,
       kind: classification.kind,
       operationLabel,
       quantity,
+      reportUnitPrice: roundOperationPrice(grossAmount / quantity),
       currencyGrossAmount: currencyAmount,
       grossAmount,
+      grossAccountAmount: grossAmount,
+      nativeCashAmount: currencyAmount,
+      eurCashAmount: grossAmount,
+      fxRate: 1,
       netAmount,
       commission: Math.abs(commission),
       withholding: Math.abs(withholding),
       rowNumber: rowIndex + 1,
+      sourceRowNumber: rowIndex + 1,
+      canonicalFingerprint,
     });
   }
 
-  return { operations, issues };
+  return {
+    operations,
+    issues,
+    sourceFormat: 'LEGACY_OPERATIONS',
+    detectedManagers: [],
+    fundIdentities: uniqueOperationIdentities(operations),
+    valuationsIgnored: 0,
+  };
+}
+
+function roundOperationPrice(value: number): number {
+  return Math.round(value * 1e10) / 1e10;
+}
+
+function uniqueOperationIdentities(operations: OperationRow[]): FundIdentity[] {
+  const identities = new Map<string, FundIdentity>();
+  for (const operation of operations) {
+    const key = operation.fundIdentityKey ??
+      fundIdentityKey({
+        sourceFormat: operation.sourceFormat ?? 'LEGACY_OPERATIONS',
+        fundName: operation.fundName,
+        fundCurrency: operation.fundCurrency ?? 'EUR',
+        fundIsin: operation.fundIsin,
+        fundManager: operation.fundManager,
+      });
+    if (!identities.has(key)) {
+      identities.set(key, {
+        key,
+        fundName: operation.fundName,
+        fundManager: operation.fundManager,
+        fundIsin: operation.fundIsin,
+        fundCurrency: operation.fundCurrency ?? 'EUR',
+        sourceFormat: operation.sourceFormat ?? 'LEGACY_OPERATIONS',
+      });
+    }
+  }
+  return [...identities.values()];
+}
+
+function parseIntegratedOperations(
+  sheet: SheetRows,
+  header: ReturnType<typeof findHeader>,
+): OperationsParseResult {
+  const dateColumn = getColumn(header.columns, 'FECHA');
+  const conceptColumn = getColumn(header.columns, 'CONCEPTO');
+  const quantityColumn = getColumn(header.columns, 'PARTIS');
+  const priceColumn = getColumn(header.columns, 'VALOR PARTI.');
+  const grossColumn = getColumn(header.columns, 'IMP. BRUTO');
+  const commissionColumn = getColumn(header.columns, 'COMIS. FONDOS');
+  const withholdingColumn = getColumn(header.columns, 'RETENCIÓN');
+  const nativeCashColumn = getColumn(header.columns, 'EFECT. DIVISA');
+  const eurCashColumn = getColumn(header.columns, 'EFECT. EUR');
+  const operations: OperationRow[] = [];
+  const issues: WorkbookIssue[] = [];
+  const occurrences = new Map<string, number>();
+  const managers = new Set<string>();
+  const identities = new Map<string, FundIdentity>();
+  const isinOwners = new Map<string, string>();
+  let currentManager: string | undefined;
+  let currentFund: FundIdentity | undefined;
+  let valuationsIgnored = 0;
+
+  for (let rowIndex = header.rowIndex + 1; rowIndex < sheet.length; rowIndex += 1) {
+    const row = sheet[rowIndex] ?? [];
+    if (isBlankRow(row)) continue;
+    const populated = row.map((cell) => cellText(cell));
+    const date = parseDate(row[dateColumn]);
+    const concept = cellText(row[conceptColumn]);
+    const conceptNormalized = normalize(concept);
+    const labels = row.map((cell) => normalize(cellText(cell)));
+    if (
+      [
+        'fecha',
+        'concepto',
+        'partis',
+        'valor parti.',
+        'imp. bruto',
+        'efect. divisa',
+        'efect. eur',
+      ].every((label) => labels.includes(label))
+    ) {
+      continue;
+    }
+
+    if (
+      conceptNormalized === 'valoracion' ||
+      conceptNormalized === 'valoración'
+    ) {
+      valuationsIgnored += 1;
+      continue;
+    }
+    if (
+      normalize(populated[0] ?? '').startsWith('valoracion total fondos') ||
+      conceptNormalized.startsWith('valoracion total fondos')
+    ) {
+      continue;
+    }
+
+    if (!date) {
+      const first = populated[0] ?? '';
+      const second = populated[1] ?? '';
+      const third = populated[2] ?? '';
+      const firstOnly =
+        !!first && populated.slice(1).every((value) => !value);
+      if (firstOnly) {
+        if (normalize(first).includes('valoracion total fondos')) continue;
+        currentManager = first;
+        currentFund = undefined;
+        managers.add(first);
+        continue;
+      }
+
+      const possibleCurrency = second.trim().toUpperCase();
+      const looksLikeFundHeader =
+        !!first &&
+        (Boolean(second) || Boolean(third)) &&
+        /^[A-Z]{3}$/.test(possibleCurrency);
+      if (looksLikeFundHeader) {
+        const isin = third ? normalizeIsin(third) : '';
+        if (!isin) {
+          issues.push({
+            key: `missing-isin-${rowIndex + 1}`,
+            category: 'Missing fund ISIN',
+            summary: `The fund header for "${first}" has no broker ISIN.`,
+          });
+        } else if (!isValidIsin(isin)) {
+          issues.push({
+            key: `invalid-isin-${rowIndex + 1}`,
+            category: 'Invalid fund ISIN',
+            summary: `The broker ISIN "${isin}" is invalid.`,
+          });
+        } else {
+          const owner = `${first}|${possibleCurrency}|${currentManager ?? ''}`;
+          const previousOwner = isinOwners.get(isin);
+          if (previousOwner) {
+            issues.push({
+              key: `duplicate-isin-${rowIndex + 1}`,
+              category: 'Duplicate fund ISIN',
+              summary:
+                previousOwner === owner
+                  ? `ISIN "${isin}" appears in duplicate fund headers.`
+                  : `ISIN "${isin}" appears in more than one fund identity.`,
+            });
+          } else {
+            isinOwners.set(isin, owner);
+          }
+        }
+        const identityWithoutKey = {
+          fundName: first,
+          fundManager: currentManager,
+          fundIsin: isin || undefined,
+          fundCurrency: possibleCurrency,
+          sourceFormat: 'INTEGRATED_FUND_STATEMENT' as const,
+        };
+        currentFund = {
+          ...identityWithoutKey,
+          key: fundIdentityKey(identityWithoutKey),
+        };
+        identities.set(currentFund.key, currentFund);
+        continue;
+      }
+
+      issues.push({
+        key: `unrecognized-integrated-row-${rowIndex + 1}`,
+        category: 'Unrecognized integrated row',
+        summary: 'The nonblank row is not a manager, fund header, operation, valuation, or total.',
+      });
+      continue;
+    }
+
+    const classification = parseIntegratedOperationKind(concept);
+    if (!classification) {
+      issues.push({
+        key: `operation-row-${rowIndex + 1}`,
+        date,
+        category: 'Unrecognized operation',
+        summary: `The integrated operation concept "${concept}" is not supported.`,
+      });
+      continue;
+    }
+    if (!currentFund) {
+      issues.push({
+        key: `missing-fund-context-${rowIndex + 1}`,
+        date,
+        category: 'Missing fund context',
+        summary: 'The operation has no preceding integrated fund header.',
+      });
+      continue;
+    }
+
+    const quantity = parseAmount(row[quantityColumn]);
+    const reportUnitPrice = parseAmount(row[priceColumn]);
+    const gross = parseAmount(row[grossColumn]);
+    const commission = parseOptionalZeroAmount(row[commissionColumn]);
+    const withholding = parseOptionalZeroAmount(row[withholdingColumn]);
+    const nativeCashAmount = parseAmount(row[nativeCashColumn]);
+    const eurCashAmount = parseAmount(row[eurCashColumn]);
+    if (
+      quantity === undefined || quantity <= 0 ||
+      reportUnitPrice === undefined || reportUnitPrice <= 0 ||
+      gross === undefined || gross <= 0 ||
+      commission === undefined ||
+      withholding === undefined ||
+      nativeCashAmount === undefined || nativeCashAmount <= 0 ||
+      eurCashAmount === undefined || eurCashAmount <= 0
+    ) {
+      issues.push({
+        key: `incomplete-operation-${rowIndex + 1}`,
+        date,
+        category: 'Incomplete fund operation',
+        summary:
+          'The integrated row has no usable fund, positive units/price/amount, or complete charges.',
+        amount: gross,
+      });
+      continue;
+    }
+    if (Math.abs(gross - eurCashAmount) > 0.000001) {
+      issues.push({
+        key: `gross-eur-operation-${rowIndex + 1}`,
+        date,
+        category: 'Inconsistent integrated EUR amount',
+        summary: 'IMP. BRUTO and EFECT. EUR must agree for fund operations.',
+        amount: gross,
+      });
+      continue;
+    }
+    if (
+      currentFund.fundCurrency === 'EUR' &&
+      Math.abs(nativeCashAmount - eurCashAmount) > 0.000001
+    ) {
+      issues.push({
+        key: `native-eur-operation-${rowIndex + 1}`,
+        date,
+        category: 'Inconsistent EUR fund amount',
+        summary:
+          'EFECT. DIVISA and EFECT. EUR must agree for an EUR fund.',
+        amount: eurCashAmount,
+      });
+      continue;
+    }
+
+    const grossCurrencyAmount = Math.abs(nativeCashAmount);
+    const fxRate =
+      currentFund.fundCurrency === 'EUR'
+        ? 1
+        : eurCashAmount / grossCurrencyAmount;
+    if (!Number.isFinite(fxRate) || fxRate <= 0) {
+      issues.push({
+        key: `fx-operation-${rowIndex + 1}`,
+        date,
+        category: 'Invalid integrated FX rate',
+        summary: 'The EUR/native amount pair cannot produce a valid implied FX rate.',
+        amount: eurCashAmount,
+      });
+      continue;
+    }
+
+    const base = [
+      date,
+      currentFund.key,
+      classification.kind,
+      quantity,
+      reportUnitPrice,
+      gross,
+      grossCurrencyAmount,
+      commission,
+      withholding,
+    ].join('|');
+    const canonicalFingerprint = canonicalOperationFingerprint({
+      date,
+      fundName: currentFund.fundName,
+      fundCurrency: currentFund.fundCurrency,
+      kind: classification.kind,
+      quantity,
+      grossAmount: gross,
+      nativeCashAmount: grossCurrencyAmount,
+      commission,
+      withholding,
+    });
+    operations.push({
+      key: occurrenceKey(base, occurrences, 'integrated-operation'),
+      date,
+      fundName: currentFund.fundName,
+      fundManager: currentFund.fundManager,
+      fundIsin: currentFund.fundIsin,
+      fundCurrency: currentFund.fundCurrency,
+      sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+      fundIdentityKey: currentFund.key,
+      currencyConfirmed: true,
+      direction: classification.direction,
+      kind: classification.kind,
+      operationLabel: concept,
+      quantity,
+      reportUnitPrice,
+      currencyGrossAmount: grossCurrencyAmount,
+      grossAmount: gross,
+      grossAccountAmount: gross,
+      nativeCashAmount: grossCurrencyAmount,
+      eurCashAmount,
+      fxRate,
+      commission: Math.abs(commission),
+      withholding: Math.abs(withholding),
+      rowNumber: rowIndex + 1,
+      sourceRowNumber: rowIndex + 1,
+      canonicalFingerprint,
+    });
+  }
+
+  return {
+    operations,
+    issues,
+    sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+    detectedManagers: [...managers],
+    fundIdentities: [...identities.values()],
+    valuationsIgnored,
+  };
+}
+
+export function parseOperationsWorkbook(
+  buffer: ArrayBuffer,
+  reportCurrencyConfirmed = false,
+): OperationsParseResult {
+  const sheet = findSheet(readWorkbook(buffer), 'Operaciones');
+  const detected = detectOperationsSource(sheet);
+  return detected.sourceFormat === 'INTEGRATED_FUND_STATEMENT'
+    ? parseIntegratedOperations(sheet, detected.header)
+    : parseLegacyOperations(sheet, detected.header, reportCurrencyConfirmed);
 }
 
 function hasEuroLabel(sheets: WorkbookRows): boolean {
@@ -487,7 +957,62 @@ export function parseRenta4Workbooks(
 ) {
   const statement = parseStatementWorkbook(statementBuffer);
   const operations = parseOperationsWorkbook(operationsBuffer, true);
-  const issues = [...operations.issues, ...statement.issues];
+  const operationsDateRange = dateRange(
+    operations.operations.map((operation) => operation.date),
+  );
+  const cashStatementDateRange = dateRange(
+    statement.cashMovements.map((movement) => movement.date),
+  );
+  const statementTransfersDateRange = dateRange(
+    statement.transfers.map((transfer) => transfer.date),
+  );
+  const statementDateRange = combineDateRanges(
+    cashStatementDateRange,
+    statementTransfersDateRange,
+  );
+  const periodCompatibility = compareDateRanges(
+    operationsDateRange,
+    statementDateRange,
+  );
+  const periodIssues: WorkbookIssue[] = [];
+  if (
+    operations.sourceFormat === 'INTEGRATED_FUND_STATEMENT' &&
+    periodCompatibility === 'DISJOINT' &&
+    operationsDateRange &&
+    statementDateRange
+  ) {
+    periodIssues.push({
+      key: 'period-mismatch-disjoint',
+      category: 'Report period mismatch',
+      summary:
+        `Operations cover ${operationsDateRange.from} to ${operationsDateRange.to}, ` +
+        `but the statement covers ${statementDateRange.from} to ${statementDateRange.to}. ` +
+        'Select a same-period Extracto de Patrimonio before mapping activities.',
+    });
+  } else if (
+    operations.sourceFormat === 'INTEGRATED_FUND_STATEMENT' &&
+    periodCompatibility === 'PARTIAL_OVERLAP' &&
+    operationsDateRange &&
+    statementDateRange
+  ) {
+    periodIssues.push({
+      key: 'period-mismatch-partial',
+      category: 'Partial report-period overlap',
+      summary:
+        `Operations cover ${operationsDateRange.from} to ${operationsDateRange.to}, ` +
+        `while the statement covers ${statementDateRange.from} to ${statementDateRange.to}. ` +
+        'Review intentionally uncovered boundaries before importing.',
+    });
+  }
+  const issues = [
+    ...operations.issues,
+    ...statement.issues,
+    ...periodIssues,
+  ];
+  const fundIdentities = operations.fundIdentities;
+  const validIsins = fundIdentities.filter(
+    (identity) => identity.fundIsin && isValidIsin(identity.fundIsin),
+  );
   const parserDiagnostics: ParserDiagnostics = {
     operations: operations.operations.length,
     transferOut: operations.operations.filter(
@@ -505,6 +1030,75 @@ export function parseRenta4Workbooks(
     cashMovements: statement.cashMovements.length,
     statementTransfers: statement.transfers.length,
     issues: issues.length,
+    operationsSourceFormat: operations.sourceFormat,
+    operationsDateRange,
+    cashStatementDateRange,
+    statementTransfersDateRange,
+    statementDateRange,
+    periodCompatibility,
+    detectedManagers: operations.detectedManagers,
+    fundIdentities,
+    fundIdentityCount: fundIdentities.length,
+    isinCount: fundIdentities.filter((identity) => identity.fundIsin).length,
+    validIsinCount: validIsins.length,
+    missingIsinCount:
+      operations.sourceFormat === 'INTEGRATED_FUND_STATEMENT'
+        ? fundIdentities.filter((identity) => !identity.fundIsin).length
+        : 0,
+    invalidIsinCount:
+      operations.sourceFormat === 'INTEGRATED_FUND_STATEMENT'
+        ? fundIdentities.filter(
+            (identity) =>
+              identity.fundIsin && !isValidIsin(identity.fundIsin),
+          ).length
+        : 0,
+    valuationsIgnored: operations.valuationsIgnored,
+    nativeCurrencies: [
+      ...new Set(
+        fundIdentities
+          .map((identity) => identity.fundCurrency)
+          .filter(Boolean),
+      ),
+    ].sort(),
+    nonEurOperations: operations.operations.filter(
+      (operation) =>
+        operation.fundCurrency &&
+        operation.fundCurrency.toUpperCase() !== 'EUR',
+    ).length,
   };
   return { ...operations, ...statement, issues, parserDiagnostics };
+}
+
+function dateRange(dates: string[]): DateRange | undefined {
+  if (dates.length === 0) return undefined;
+  const sorted = [...dates].sort();
+  return { from: sorted[0]!, to: sorted[sorted.length - 1]! };
+}
+
+function combineDateRanges(
+  ...ranges: Array<DateRange | undefined>
+): DateRange | undefined {
+  const available = ranges.filter((range): range is DateRange => !!range);
+  if (available.length === 0) return undefined;
+  return {
+    from: available.map((range) => range.from).sort()[0]!,
+    to: available.map((range) => range.to).sort().at(-1)!,
+  };
+}
+
+function compareDateRanges(
+  operations: DateRange | undefined,
+  statement: DateRange | undefined,
+): PeriodCompatibility {
+  if (!operations || !statement) return 'UNKNOWN';
+  if (operations.from > statement.to || statement.from > operations.to) {
+    return 'DISJOINT';
+  }
+  if (
+    operations.from === statement.from &&
+    operations.to === statement.to
+  ) {
+    return 'SAME_PERIOD';
+  }
+  return 'PARTIAL_OVERLAP';
 }

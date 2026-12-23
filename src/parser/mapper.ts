@@ -1,8 +1,13 @@
 import type { ActivityType } from '@wealthfolio/addon-sdk';
 import type {
   ActivityDraft,
+  CashMatchMetadata,
+  CashMatchMethod,
+  CashMatchDiagnostic,
+  CashMatchCandidateDiagnostic,
   CashMovement,
   FundTransfer,
+  MappingDiagnostics,
   MappingResult,
   OperationRow,
   ParserDiagnostics,
@@ -11,6 +16,13 @@ import type {
   WorkbookIssue,
 } from './types';
 import { activityTypeLabel } from './types';
+import {
+  fundAliasSimilarity,
+  isValidIsin,
+  normalizeFundAlias,
+  operationFundIdentity,
+} from '../fund-identity';
+import type { FundActivityDraft } from '../fund-resolution';
 
 const normalize = (value: string) =>
   value
@@ -20,7 +32,7 @@ const normalize = (value: string) =>
     .toLowerCase()
     .replace(/\s+/g, ' ');
 const normalizeFund = (value: string) =>
-  normalize(value).replace(/\s*\(eur\)\s*$/, '');
+  normalizeFundAlias(value);
 
 const roundPrice = (value: number) => Math.round(value * 1e10) / 1e10;
 const roundAmount = (value: number) => Math.round(value * 100) / 100;
@@ -187,6 +199,33 @@ function daysBetween(left: string, right: string): number {
   return Math.abs(leftTime - rightTime) / 86_400_000;
 }
 
+function transferBoundaryReviewReason(
+  operation: OperationRow,
+  diagnostics: ParserDiagnostics,
+): string | undefined {
+  const ranges = [
+    diagnostics.operationsDateRange,
+    diagnostics.statementDateRange,
+    diagnostics.cashStatementDateRange,
+    diagnostics.statementTransfersDateRange,
+  ].filter((range): range is NonNullable<ParserDiagnostics['operationsDateRange']> =>
+    !!range,
+  );
+  const onStart = ranges.some((range) => operation.date === range.from);
+  const onEnd = ranges.some((range) => operation.date === range.to);
+  if (!onStart && !onEnd) return undefined;
+
+  const edge = onStart && onEnd ? 'start/end' : onStart ? 'start' : 'end';
+  const missingLeg =
+    operation.kind === 'TRANSFER_OUT'
+      ? 'destination TRANSFER_IN/arrival leg'
+      : 'source TRANSFER_OUT/departure leg';
+  return (
+    `This ${operation.kind} is at the ${edge} of the covered report boundary. ` +
+    `The ${missingLeg} is missing, so this is likely an incomplete-period conversion and remains non-importable.`
+  );
+}
+
 function fundSymbol(name: string): string {
   const normalizedName = normalize(name);
   let hash = 14695981039346656037n;
@@ -233,36 +272,75 @@ function makeGroup(
 function tradeActivity(
   operation: OperationRow,
   isDraft: boolean,
-  movement?: CashMovement,
-): ActivityDraft {
+  match?: CashMatchCandidate,
+): FundActivityDraft {
+  const integrated =
+    operation.sourceFormat === 'INTEGRATED_FUND_STATEMENT';
+  const currency = operation.fundCurrency ?? 'EUR';
+  const amount =
+    integrated && operation.nativeCashAmount !== undefined
+      ? operation.nativeCashAmount
+      : operation.grossAmount;
+  const unitPrice =
+    integrated && operation.reportUnitPrice !== undefined
+      ? operation.reportUnitPrice
+      : roundPrice(operation.grossAmount / operation.quantity);
+  const movement = match?.movement;
   return {
     activityType: operation.direction,
     date: operation.date,
-    symbol: fundSymbol(operation.fundName),
+    symbol: operation.fundIsin ?? fundSymbol(operation.fundName),
     symbolName: operation.fundName,
-    quoteCcy: 'EUR',
+    fundIdentity: operationFundIdentity(operation),
+    quoteCcy: currency,
     quoteMode: 'MANUAL',
     instrumentType: 'EQUITY',
     quantity: operation.quantity,
-    unitPrice: roundPrice(operation.grossAmount / operation.quantity),
-    amount: operation.grossAmount,
-    currency: 'EUR',
+    unitPrice,
+    amount,
+    currency,
+    fxRate: integrated ? operation.fxRate : undefined,
     fee: operation.commission || undefined,
     isValid: true,
     isDraft,
     sourceRecordId: operation.key,
-    metadata: movement
-      ? {
-          cashMatch: {
-            operationDate: operation.date,
-            movementDate: movement.date,
-            movementRowNumber: movement.rowNumber,
-            movementRecordId: movement.key,
-            matchingWindowDays: 3,
-            matchingMethod: 'global-minimum-date-distance',
-          },
-        }
-      : undefined,
+    metadata: {
+      operation: {
+        sourceFormat: operation.sourceFormat ?? 'LEGACY_OPERATIONS',
+        sourceRowNumber: operation.sourceRowNumber ?? operation.rowNumber,
+        operationLabel: operation.operationLabel,
+        fundName: operation.fundName,
+        fundManager: operation.fundManager,
+        fundIsin: operation.fundIsin,
+        fundCurrency: currency,
+        reportedUnitPrice: operation.reportUnitPrice,
+        nativeCashAmount: operation.nativeCashAmount,
+        eurCashAmount: operation.eurCashAmount,
+        grossAccountAmount:
+          operation.grossAccountAmount ?? operation.grossAmount,
+        fxRate: operation.fxRate,
+      },
+      ...(movement
+        ? {
+            cashMatch: {
+              operationDate: operation.date,
+              movementDate: movement.date,
+              movementRowNumber: movement.rowNumber,
+              movementRecordId: movement.key,
+              matchingWindowDays: 3,
+              matchingMethod: match!.matchingMethod,
+              confidence: match!.confidence,
+              nameScore: match!.nameScore,
+              scoreMargin: match!.scoreMargin,
+              dateDistanceDays: match!.dateDistanceDays,
+              candidateCount: match!.candidateCount,
+              eurAmount: operation.grossAmount,
+              operationAlias: normalizeFundAlias(operation.fundName),
+              movementAlias: normalizeFundAlias(movement.fundName!),
+            } satisfies CashMatchMetadata,
+          }
+        : {}),
+    },
   };
 }
 
@@ -272,18 +350,20 @@ function conversionActivity(
   date: string,
   sourceGroupId: string,
   metadata: { transfer: TransferMetadata },
-): ActivityDraft {
+): FundActivityDraft {
+  const currency = operation.fundCurrency ?? 'EUR';
   return {
     activityType: 'ADJUSTMENT',
     subtype,
     date,
-    symbol: fundSymbol(operation.fundName),
+    symbol: operation.fundIsin ?? fundSymbol(operation.fundName),
     symbolName: operation.fundName,
-    quoteCcy: 'EUR',
+    fundIdentity: operationFundIdentity(operation),
+    quoteCcy: currency,
     quoteMode: 'MANUAL',
     instrumentType: 'EQUITY',
     quantity: operation.quantity,
-    currency: 'EUR',
+    currency,
     fee: 0,
     tax: 0,
     sourceGroupId,
@@ -456,7 +536,7 @@ function matchTransfers(
   return { matches, diagnostics };
 }
 
-function operationMatchesCash(
+function operationMatchesCashConstraints(
   operation: OperationRow,
   movement: CashMovement,
 ): boolean {
@@ -466,9 +546,247 @@ function operationMatchesCash(
       (operation.kind === 'CASH_SELL' && movement.category === 'sale' &&
         movement.amount > 0)) &&
     !!movement.fundName &&
-    normalizeFund(operation.fundName) === normalizeFund(movement.fundName) &&
     daysBetween(operation.date, movement.date) <= 3 &&
     amountExact(operation.grossAmount, Math.abs(movement.amount))
+  );
+}
+
+interface CashMatchCandidate {
+  movement: CashMovement;
+  matchingMethod: CashMatchMethod;
+  confidence: 'high' | 'medium';
+  nameScore: number;
+  scoreMargin: number;
+  dateDistanceDays: number;
+  candidateCount: number;
+}
+
+interface CashMatchSearch {
+  candidates: Map<string, CashMatchCandidate[]>;
+  ambiguousOperationKeys: Set<string>;
+  ambiguousMovementKeys: Set<string>;
+  diagnostics: CashMatchDiagnostic[];
+}
+
+const MINIMUM_FUZZY_FUND_SCORE = 0.72;
+const MINIMUM_FUZZY_SCORE_MARGIN = 0.08;
+
+function candidateMargin(
+  candidates: Array<{ nameScore: number }>,
+): number {
+  if (candidates.length < 2) return 1;
+  return candidates[0]!.nameScore - candidates[1]!.nameScore;
+}
+
+function findCashMatchCandidates(
+  operations: OperationRow[],
+  movements: CashMovement[],
+): CashMatchSearch {
+  const candidates = new Map<string, CashMatchCandidate[]>();
+  const ambiguousOperationKeys = new Set<string>();
+  const ambiguousMovementKeys = new Set<string>();
+  const diagnostics: CashMatchDiagnostic[] = [];
+  const pendingFuzzy: Array<{
+    operation: OperationRow;
+    candidate: CashMatchCandidate;
+  }> = [];
+
+  for (const operation of operations) {
+    const constrained = movements.filter((movement) =>
+      operationMatchesCashConstraints(operation, movement),
+    );
+    const candidateDiagnostics: CashMatchCandidateDiagnostic[] = movements
+      .filter((movement) =>
+        movement.category === 'purchase' ||
+        movement.category === 'sale',
+      )
+      .map((movement) => {
+        const signMatches =
+          (operation.kind === 'CASH_BUY' &&
+            movement.category === 'purchase' &&
+            movement.amount < 0) ||
+          (operation.kind === 'CASH_SELL' &&
+            movement.category === 'sale' &&
+            movement.amount > 0);
+        const amountMatches = amountExact(
+          operation.grossAmount,
+          Math.abs(movement.amount),
+        );
+        const dateDistanceDays = daysBetween(
+          operation.date,
+          movement.date,
+        );
+        const dateMatches = dateDistanceDays <= 3;
+        const nameExact =
+          normalizeFund(operation.fundName) ===
+          normalizeFund(movement.fundName ?? '');
+        const nameScore = fundAliasSimilarity(
+          operation.fundName,
+          movement.fundName ?? '',
+        ).score;
+        return {
+          movementKey: movement.key,
+          movementRowNumber: movement.rowNumber,
+          movementDate: movement.date,
+          movementName: movement.fundName ?? '',
+          movementAlias: normalizeFund(movement.fundName ?? ''),
+          movementCategory: movement.category,
+          movementAmount: movement.amount,
+          signMatches,
+          amountMatches,
+          dateMatches,
+          dateDistanceDays,
+          nameExact,
+          nameScore,
+          constrained:
+            signMatches && amountMatches && dateMatches,
+        };
+      })
+      .sort((left, right) =>
+        Number(right.constrained) - Number(left.constrained) ||
+        right.nameScore - left.nameScore ||
+        left.dateDistanceDays - right.dateDistanceDays ||
+        left.movementRowNumber - right.movementRowNumber,
+      );
+    diagnostics.push({
+      operationKey: operation.key,
+      operationRowNumber: operation.sourceRowNumber ?? operation.rowNumber,
+      operationDate: operation.date,
+      operationName: operation.fundName,
+      operationAlias: normalizeFund(operation.fundName),
+      operationKind: operation.kind,
+      operationAmount:
+        operation.eurCashAmount ?? operation.grossAmount,
+      operationCurrency: operation.fundCurrency ?? 'EUR',
+      currencyConfirmed: operation.currencyConfirmed,
+      candidates: candidateDiagnostics,
+    });
+    const exact = constrained.filter((movement) =>
+      normalizeFund(operation.fundName) === normalizeFund(movement.fundName!),
+    );
+    if (exact.length > 0) {
+      candidates.set(
+        operation.key,
+        exact.map((movement) => ({
+          movement,
+          matchingMethod: 'exact-alias',
+          confidence: 'high',
+          nameScore: 1,
+          scoreMargin: 1,
+          dateDistanceDays: daysBetween(operation.date, movement.date),
+          candidateCount: exact.length,
+        })),
+      );
+      continue;
+    }
+
+    const fuzzy = constrained
+      .map((movement) => {
+        const similarity = fundAliasSimilarity(
+          operation.fundName,
+          movement.fundName!,
+        );
+        return {
+          movement,
+          matchingMethod: 'unique-constrained-fuzzy' as const,
+          confidence: similarity.score >= 0.9
+            ? 'high' as const
+            : 'medium' as const,
+          nameScore: similarity.score,
+          scoreMargin: 0,
+          dateDistanceDays: daysBetween(operation.date, movement.date),
+          candidateCount: 0,
+        };
+      })
+      .filter(({ nameScore }) => nameScore >= MINIMUM_FUZZY_FUND_SCORE)
+      .sort((left, right) =>
+        right.nameScore - left.nameScore ||
+        left.dateDistanceDays - right.dateDistanceDays ||
+        left.movement.rowNumber - right.movement.rowNumber ||
+        left.movement.key.localeCompare(right.movement.key),
+      )
+      .map((candidate, _index, all) => ({
+        ...candidate,
+        scoreMargin: candidateMargin(all),
+        candidateCount: all.length,
+      }));
+
+    const best = fuzzy[0];
+    if (best && best.scoreMargin >= MINIMUM_FUZZY_SCORE_MARGIN) {
+      pendingFuzzy.push({ operation, candidate: best });
+    } else if (
+      fuzzy.length > 1 &&
+      candidateMargin(fuzzy) < MINIMUM_FUZZY_SCORE_MARGIN
+    ) {
+      ambiguousOperationKeys.add(operation.key);
+      fuzzy.forEach(({ movement }) =>
+        ambiguousMovementKeys.add(movement.key),
+      );
+    }
+  }
+
+  const fuzzyByMovement = new Map<string, typeof pendingFuzzy>();
+  for (const pending of pendingFuzzy) {
+    const previous = fuzzyByMovement.get(pending.candidate.movement.key) ?? [];
+    previous.push(pending);
+    fuzzyByMovement.set(pending.candidate.movement.key, previous);
+  }
+  for (const pending of pendingFuzzy) {
+    const movementCandidates = [
+      ...(fuzzyByMovement.get(pending.candidate.movement.key) ?? []),
+    ].sort((left, right) =>
+      right.candidate.nameScore - left.candidate.nameScore ||
+      left.operation.rowNumber - right.operation.rowNumber ||
+      left.operation.key.localeCompare(right.operation.key),
+    );
+    const best = movementCandidates[0];
+    const margin = candidateMargin(
+      movementCandidates.map(({ candidate }) => candidate),
+    );
+    if (
+      best === pending &&
+      margin >= MINIMUM_FUZZY_SCORE_MARGIN
+    ) {
+      candidates.set(pending.operation.key, [
+        {
+          ...pending.candidate,
+          scoreMargin: Math.min(pending.candidate.scoreMargin, margin),
+        },
+      ]);
+    } else {
+      ambiguousOperationKeys.add(pending.operation.key);
+      ambiguousMovementKeys.add(pending.candidate.movement.key);
+    }
+  }
+
+  return {
+    candidates,
+    ambiguousOperationKeys,
+    ambiguousMovementKeys,
+    diagnostics,
+  };
+}
+
+function equivalentCrossFormatOperations(
+  operations: OperationRow[],
+): Set<string> {
+  const byFingerprint = new Map<string, OperationRow[]>();
+  for (const operation of operations) {
+    if (!operation.canonicalFingerprint) continue;
+    byFingerprint.set(operation.canonicalFingerprint, [
+      ...(byFingerprint.get(operation.canonicalFingerprint) ?? []),
+      operation,
+    ]);
+  }
+  return new Set(
+    [...byFingerprint.values()]
+      .filter((rows) =>
+        new Set(
+          rows.map((row) => row.sourceFormat ?? 'LEGACY_OPERATIONS'),
+        ).size > 1,
+      )
+      .flat()
+      .map((row) => row.key),
   );
 }
 
@@ -536,13 +854,47 @@ export function mapToActivities(input: {
     cashMovements: cashMovements.length,
     statementTransfers: transfers.length,
     issues: issues.length,
+    periodCompatibility: 'UNKNOWN',
   };
   const groups = issues.map(issueGroup);
-  const repeatedOperations = repeatedKeys(operations, 'operation');
+  if (parserDiagnostics.periodCompatibility === 'DISJOINT') {
+    return {
+      groups,
+      diagnostics: {
+        parser: parserDiagnostics,
+        mapper: emptyMapperDiagnostics('DISJOINT', groups.length),
+      },
+    };
+  }
+  const crossFormatDuplicates = equivalentCrossFormatOperations(operations);
+  for (const operation of operations) {
+    if (!crossFormatDuplicates.has(operation.key)) continue;
+    groups.push(
+      makeGroup(
+        `cross-format-${operation.key}`,
+        operation.date,
+        'Cross-format duplicate operation',
+        operation.fundName,
+        [],
+        {
+          amount: operation.grossAmount,
+          importable: false,
+          reviewReason:
+            'Equivalent canonical rows occur in legacy and integrated operations inputs; do not import overlapping reports together.',
+        },
+      ),
+    );
+  }
+  const mappingOperations = operations.filter(
+    (operation) => !crossFormatDuplicates.has(operation.key),
+  );
+  const repeatedOperations = repeatedKeys(mappingOperations, 'operation');
   const repeatedMovements = repeatedKeys(cashMovements, 'cash');
-  const transferMatching = matchTransfers(operations, transfers);
+  const transferMatching = matchTransfers(mappingOperations, transfers);
   const transferMatches = transferMatching.matches;
   const convertedOperationKeys = new Set<string>();
+  let blockedCrossCurrencyConversions = 0;
+  let crossCurrencyConversionCandidates = 0;
 
   for (const transfer of transfers) {
     const candidate = transferMatches.get(transfer.key);
@@ -575,14 +927,29 @@ export function mapToActivities(input: {
     const transferMetadata: TransferMetadata = {
       transferDate: transfer.date,
       transferRowNumber: transfer.rowNumber,
+      operationFormat:
+        (candidate.source.sourceFormat ?? 'LEGACY_OPERATIONS') ===
+        (candidate.destination.sourceFormat ?? 'LEGACY_OPERATIONS')
+          ? candidate.source.sourceFormat ?? 'LEGACY_OPERATIONS'
+          : 'MIXED',
       sourceOperationDate: candidate.source.date,
       sourceOperationRowNumber: candidate.source.rowNumber,
       sourceOperationKind: candidate.source.kind,
       sourceOperationLabel: candidate.source.operationLabel,
+      sourceIsin: candidate.source.fundIsin,
+      sourceFundCurrency: candidate.source.fundCurrency ?? 'EUR',
+      sourceNativeAmount: candidate.source.nativeCashAmount,
+      sourceEurAmount: candidate.source.eurCashAmount ??
+        candidate.source.grossAmount,
       destinationOperationDate: candidate.destination.date,
       destinationOperationRowNumber: candidate.destination.rowNumber,
       destinationOperationKind: candidate.destination.kind,
       destinationOperationLabel: candidate.destination.operationLabel,
+      destinationIsin: candidate.destination.fundIsin,
+      destinationFundCurrency: candidate.destination.fundCurrency ?? 'EUR',
+      destinationNativeAmount: candidate.destination.nativeCashAmount,
+      destinationEurAmount: candidate.destination.eurCashAmount ??
+        candidate.destination.grossAmount,
       sourceGrossAmount: candidate.source.grossAmount,
       destinationGrossAmount: candidate.destination.grossAmount,
       amountDifference,
@@ -591,6 +958,31 @@ export function mapToActivities(input: {
       matchingMethod: 'global-one-to-one',
       confidence: candidate.confidence,
     };
+    const sourceCurrency = candidate.source.fundCurrency ?? 'EUR';
+    const destinationCurrency =
+      candidate.destination.fundCurrency ?? 'EUR';
+    if (sourceCurrency !== destinationCurrency) {
+      crossCurrencyConversionCandidates += 1;
+      blockedCrossCurrencyConversions += 1;
+      groups.push(
+        makeGroup(
+          groupId,
+          transfer.date,
+          'Cross-currency fund conversion',
+          `${candidate.source.fundName} → ${candidate.destination.fundName}`,
+          [],
+          {
+            amount: transfer.amount,
+            importable: false,
+            reviewReason:
+              `Wealthfolio requires conversion legs to use the same quote currency; ` +
+              `this transfer moves from ${sourceCurrency} to ${destinationCurrency}.`,
+            reviewDetails: conversionReviewDetails(transferMetadata),
+          },
+        ),
+      );
+      continue;
+    }
     const metadata = { transfer: transferMetadata };
     groups.push(
       makeGroup(
@@ -619,29 +1011,17 @@ export function mapToActivities(input: {
           reviewReason:
             'Wealthfolio posts both conversion legs on the arrival date; this does not change the original broker execution dates.',
           reviewDetails: [
-            `Arrival / Wealthfolio date: ${transfer.date}`,
-            `Source operation: ${candidate.source.kind} (${candidate.source.operationLabel}), ${candidate.source.date}, row ${candidate.source.rowNumber}, ${candidate.source.quantity} units, ${candidate.source.grossAmount.toFixed(2)} EUR`,
-            `Destination operation: ${candidate.destination.kind} (${candidate.destination.operationLabel}), ${candidate.destination.date}, row ${candidate.destination.rowNumber}, ${candidate.destination.quantity} units, ${candidate.destination.grossAmount.toFixed(2)} EUR`,
+            ...conversionReviewDetails(transferMetadata),
             `Amount difference: ${amountDifference.toFixed(2)} EUR (expected valuation/settlement timing difference)`,
-            `Transfer row: ${transfer.rowNumber}; matching window: 7 days; confidence: ${candidate.confidence}; source candidates: ${candidate.sourceCandidateCount}`,
           ],
         },
       ),
     );
   }
 
-  const remainingOperations = operations.filter(
+  const remainingOperations = mappingOperations.filter(
     (operation) => !convertedOperationKeys.has(operation.key),
   );
-  const operationCandidates = new Map<string, CashMovement[]>();
-
-  for (const operation of remainingOperations) {
-    const candidates = cashMovements.filter((movement) =>
-      operationMatchesCash(operation, movement),
-    );
-    operationCandidates.set(operation.key, candidates);
-  }
-
   const cashTradeOperations = remainingOperations.filter(
     (operation) =>
       (operation.kind === 'CASH_BUY' || operation.kind === 'CASH_SELL') &&
@@ -651,15 +1031,24 @@ export function mapToActivities(input: {
     (movement) =>
       movement.category === 'purchase' || movement.category === 'sale',
   );
+  const cashMatchSearch = findCashMatchCandidates(
+    cashTradeOperations,
+    cashTradeMovements,
+  );
   const matchedCash = assignMinimumCostOneToOne(
     cashTradeOperations,
     cashTradeMovements,
     (operation) => operation.key,
     (operation, movement, movementRank) => {
-      if (!(operationCandidates.get(operation.key) ?? []).some(
-        (candidate) => candidate.key === movement.key,
-      )) return undefined;
-      return daysBetween(operation.date, movement.date) * 1_000_000 +
+      const candidate = (cashMatchSearch.candidates.get(operation.key) ?? [])
+        .find(({ movement: candidateMovement }) =>
+          candidateMovement.key === movement.key,
+        );
+      if (!candidate) return undefined;
+      return (candidate.matchingMethod === 'exact-alias'
+        ? 0
+        : 100_000_000 + (1 - candidate.nameScore) * 1_000_000) +
+        candidate.dateDistanceDays * 1_000 +
         movementRank;
     },
     (left, right) =>
@@ -670,12 +1059,32 @@ export function mapToActivities(input: {
       left.key.localeCompare(right.key),
   );
   const pairedCashKeys = new Set([...matchedCash.values()].map(({ key }) => key));
+  const cashMatches = new Map<string, CashMatchCandidate>();
+  for (const [operationKey, movement] of matchedCash) {
+    const candidate = (cashMatchSearch.candidates.get(operationKey) ?? [])
+      .find(({ movement: candidateMovement }) =>
+        candidateMovement.key === movement.key,
+      );
+    if (candidate) {
+      cashMatches.set(operationKey, candidate);
+      const diagnostic = cashMatchSearch.diagnostics.find(
+        (row) => row.operationKey === operationKey,
+      );
+      if (diagnostic) {
+        diagnostic.matchedMovementKey = movement.key;
+        diagnostic.matchingMethod = candidate.matchingMethod;
+        diagnostic.matchingScore = candidate.nameScore;
+      }
+    }
+  }
 
   for (const operation of remainingOperations) {
     if (
       operation.kind === 'TRANSFER_IN' ||
       operation.kind === 'TRANSFER_OUT'
     ) {
+      const boundaryReason =
+        transferBoundaryReviewReason(operation, parserDiagnostics);
       groups.push(
         makeGroup(
           operation.key,
@@ -687,8 +1096,15 @@ export function mapToActivities(input: {
             amount: operation.grossAmount,
             isDraft: true,
             importable: false,
-            reviewReason:
+            reviewReason: boundaryReason ??
               'This transfer operation could not be paired into a complete conversion and must not be imported as a cash trade.',
+            reviewDetails: boundaryReason
+              ? [
+                  `Operations period: ${formatDateRange(parserDiagnostics.operationsDateRange)}`,
+                  `Statement period: ${formatDateRange(parserDiagnostics.statementDateRange)}`,
+                  'Supply the report containing both transfer legs; do not recast this row as a cash sale or purchase.',
+                ]
+              : undefined,
           },
         ),
       );
@@ -702,16 +1118,32 @@ export function mapToActivities(input: {
         operation.date,
         isDraft ? `Unmatched ${operation.direction}` : operation.direction,
         operation.fundName,
-        [tradeActivity(operation, isDraft, matchedCash.get(operation.key))],
+        [tradeActivity(operation, isDraft, cashMatches.get(operation.key))],
         {
           amount: operation.grossAmount,
           isDraft,
           importable: !repeated,
           reviewReason: repeated
             ? 'Identical source operations have no transaction IDs; partial overlapping reports cannot be deduplicated safely.'
-            : isDraft
-            ? 'The operation is unmatched or the fund currency is not explicit. Verify the activity and currency.'
-            : undefined,
+            : !operation.currencyConfirmed
+              ? 'The fund currency is not confirmed; verify the native and account currency before import.'
+              : !matchedCash.has(operation.key)
+                ? cashMatchSearch.ambiguousOperationKeys.has(operation.key)
+                  ? 'Multiple constrained cash candidates are too close to reconcile safely.'
+                  : 'No unique cash movement matches this operation’s fund, exact EUR amount, direction, and date window.'
+                : undefined,
+          reviewDetails:
+            operation.sourceFormat === 'INTEGRATED_FUND_STATEMENT' ||
+            cashMatchSearch.ambiguousOperationKeys.has(operation.key)
+              ? [
+                  ...(operation.sourceFormat === 'INTEGRATED_FUND_STATEMENT'
+                    ? integratedTradeReviewDetails(operation)
+                    : []),
+                  ...(cashMatchSearch.ambiguousOperationKeys.has(operation.key)
+                    ? ['Ambiguous matching candidates remain review-only; no operation or cash row was reused.']
+                    : []),
+                ]
+              : undefined,
         },
       ),
     );
@@ -730,8 +1162,9 @@ export function mapToActivities(input: {
           {
             amount: Math.abs(movement.amount),
             importable: false,
-            reviewReason:
-              'No unique operations row supplies this movement’s fund units and execution price.',
+            reviewReason: cashMatchSearch.ambiguousMovementKeys.has(movement.key)
+              ? 'Multiple constrained operation candidates are too close to pair this cash row safely.'
+              : 'No unique operations row supplies this movement’s fund units and execution price.',
           },
         ),
       );
@@ -795,7 +1228,7 @@ export function mapToActivities(input: {
 
   const taxOperationCandidates = new Map<string, CashMovement[]>();
   const taxMovementCandidates = new Map<string, OperationRow[]>();
-  for (const operation of operations) {
+  for (const operation of mappingOperations) {
     if (operation.kind !== 'CASH_SELL' || operation.withholding <= 0) continue;
     const candidates = cashMovements.filter(
       (movement) =>
@@ -814,7 +1247,7 @@ export function mapToActivities(input: {
     }
   }
 
-  for (const operation of operations) {
+  for (const operation of mappingOperations) {
     if (operation.kind !== 'CASH_SELL' || operation.withholding <= 0) continue;
     const candidates = taxOperationCandidates.get(operation.key) ?? [];
     const uniquelyMatched =
@@ -875,8 +1308,98 @@ export function mapToActivities(input: {
           (count, group) => count + group.activities.length,
           0,
         ),
+        isinBackedOperations: operations.filter(
+          (operation) =>
+            !!operation.fundIsin && isValidIsin(operation.fundIsin),
+        ).length,
+        missingIsinOperations:
+          (parserDiagnostics.operationsSourceFormat ??
+            'LEGACY_OPERATIONS') === 'INTEGRATED_FUND_STATEMENT'
+            ? operations.filter(
+                (operation) => !operation.fundIsin,
+              ).length
+            : 0,
+        crossCurrencyConversionCandidates,
+        blockedCrossCurrencyConversions,
+        periodCompatibility:
+          parserDiagnostics.periodCompatibility ?? 'UNKNOWN',
+        exactAliasCashMatches: [...cashMatches.values()].filter(
+          ({ matchingMethod }) => matchingMethod === 'exact-alias',
+        ).length,
+        fuzzyAliasCashMatches: [...cashMatches.values()].filter(
+          ({ matchingMethod }) =>
+            matchingMethod === 'unique-constrained-fuzzy',
+        ).length,
+        ambiguousCashMatches:
+          cashMatchSearch.ambiguousOperationKeys.size +
+          cashMatchSearch.ambiguousMovementKeys.size,
+        boundaryTransferReviews: sortedGroups.filter((group) =>
+          group.reviewReason?.includes('report boundary'),
+        ).length,
+        cashMatchDiagnostics: cashMatchSearch.diagnostics,
       },
     },
+  };
+}
+
+function conversionReviewDetails(metadata: TransferMetadata): string[] {
+  return [
+    `Arrival / Wealthfolio date: ${metadata.transferDate}`,
+    `Same quote currency: ${
+      metadata.sourceFundCurrency === metadata.destinationFundCurrency
+        ? `yes (${metadata.sourceFundCurrency})`
+        : `no (${metadata.sourceFundCurrency} → ${metadata.destinationFundCurrency})`
+    }`,
+    `Source operation: ${metadata.sourceOperationKind} (${metadata.sourceOperationLabel}), ${metadata.sourceOperationDate}, ISIN ${metadata.sourceIsin ?? 'not reported'}, ${metadata.sourceFundCurrency}, native ${metadata.sourceNativeAmount?.toFixed(2) ?? 'not reported'}, EUR ${metadata.sourceEurAmount.toFixed(2)}`,
+    `Destination operation: ${metadata.destinationOperationKind} (${metadata.destinationOperationLabel}), ${metadata.destinationOperationDate}, ISIN ${metadata.destinationIsin ?? 'not reported'}, ${metadata.destinationFundCurrency}, native ${metadata.destinationNativeAmount?.toFixed(2) ?? 'not reported'}, EUR ${metadata.destinationEurAmount.toFixed(2)}`,
+    `Operation format: ${metadata.operationFormat}; transfer row ${metadata.transferRowNumber}; matching window: 7 days; confidence: ${metadata.confidence}; source candidates: ${metadata.sourceCandidateCount}`,
+  ];
+}
+
+function formatDateRange(range: ParserDiagnostics['operationsDateRange']): string {
+  return range ? `${range.from} to ${range.to}` : 'not available';
+}
+
+function integratedTradeReviewDetails(operation: OperationRow): string[] {
+  const details = [
+    `Reported NAV: ${operation.reportUnitPrice} ${operation.fundCurrency}`,
+    `Native amount: ${operation.nativeCashAmount} ${operation.fundCurrency}`,
+    `EUR amount: ${operation.eurCashAmount} EUR`,
+    `Source: ${operation.sourceFormat}, row ${operation.sourceRowNumber ?? operation.rowNumber}, concept "${operation.operationLabel}"`,
+  ];
+  if (operation.fundCurrency !== 'EUR') {
+    details.push(
+      `Implied FX: ${operation.fxRate} EUR per ${operation.fundCurrency}`,
+    );
+  }
+  return details;
+}
+
+function emptyMapperDiagnostics(
+  periodCompatibility: ParserDiagnostics['periodCompatibility'],
+  reviewGroups: number,
+): MappingDiagnostics['mapper'] {
+  return {
+    conversionMatches: 0,
+    conversionActivities: 0,
+    unmatchedTransferOperations: 0,
+    matchedCashTrades: 0,
+    unmatchedCashTrades: 0,
+    unmatchedCashMovements: 0,
+    readyGroups: 0,
+    draftGroups: 0,
+    reviewGroups,
+    activities: 0,
+    isinBackedOperations: 0,
+    missingIsinOperations: 0,
+    crossCurrencyConversionCandidates: 0,
+    blockedCrossCurrencyConversions: 0,
+    periodCompatibility,
+    exactAliasCashMatches: 0,
+    fuzzyAliasCashMatches: 0,
+    ambiguousCashMatches: 0,
+    boundaryTransferReviews: 0,
+    cashMatchDiagnostics: [],
   };
 }
 

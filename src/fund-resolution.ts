@@ -1,4 +1,10 @@
 import type { ActivityDraft, ReviewGroup } from './parser/types';
+import {
+  isValidIsin,
+  normalizeIsin,
+  operationFundIdentity,
+} from './fund-identity';
+export { isValidIsin, normalizeIsin } from './fund-identity';
 
 export type FundDecision =
   | { kind: 'isin'; isin: string }
@@ -7,30 +13,17 @@ export type FundDecision =
 
 export type FundDecisions = Record<string, FundDecision>;
 
-export function normalizeIsin(value: string): string {
-  return value.trim().toUpperCase();
-}
-
-export function isValidIsin(value: string): boolean {
-  const isin = normalizeIsin(value);
-  if (!/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin)) return false;
-  const digits = [...isin]
-    .map((character) =>
-      /[A-Z]/.test(character) ? String(character.charCodeAt(0) - 55) : character,
-    )
-    .join('');
-  let sum = 0;
-  for (let index = digits.length - 1; index >= 0; index -= 1) {
-    let digit = Number(digits[index]);
-    if ((digits.length - 1 - index) % 2 === 1) digit *= 2;
-    sum += Math.floor(digit / 10) + digit % 10;
-  }
-  return sum % 10 === 0;
-}
-
 export function fundNames(operations: { fundName: string }[]): string[] {
   return [...new Set(operations.map((operation) => operation.fundName))]
     .sort((left, right) => left.localeCompare(right));
+}
+
+export type FundActivityDraft = ActivityDraft & {
+  fundIdentity?: ReturnType<typeof operationFundIdentity>;
+};
+
+export function fundActivityKey(activity: FundActivityDraft): string | undefined {
+  return activity.fundIdentity?.key ?? activity.symbolName;
 }
 
 export function decisionIsValid(decision: FundDecision | undefined): boolean {
@@ -45,22 +38,25 @@ export function groupHasResolvedFunds(
   decisions: FundDecisions,
 ): boolean {
   return group.activities.every(
-    (activity) => !activity.symbolName || decisionIsValid(decisions[activity.symbolName]),
+    (activity) =>
+      !activity.symbolName ||
+      decisionIsValid(decisions[fundActivityKey(activity) ?? '']),
   );
 }
 
 export function applyFundDecision(
-  activity: ActivityDraft,
+  activity: FundActivityDraft,
   decisions: FundDecisions,
 ): ActivityDraft {
   if (!activity.symbolName) return activity;
-  const decision = decisions[activity.symbolName];
+  const { fundIdentity, ...wealthfolioActivity } = activity;
+  const decision = decisions[fundActivityKey(activity) ?? ''];
   if (!decisionIsValid(decision)) {
     throw new Error(`Resolve the fund "${activity.symbolName}" before importing.`);
   }
   if (decision!.kind === 'asset') {
     return {
-      ...activity,
+      ...wealthfolioActivity,
       symbol: '',
       assetId: decision!.assetId,
       exchangeMic: undefined,
@@ -72,12 +68,13 @@ export function applyFundDecision(
     };
   }
   return {
-    ...activity,
+    ...wealthfolioActivity,
     assetId: undefined,
     symbol: decision!.kind === 'isin'
       ? normalizeIsin(decision!.isin)
       : decision!.symbol.trim(),
-    quoteCcy: 'EUR',
+    quoteCcy: activity.quoteCcy ?? 'EUR',
+    currency: activity.currency ?? 'EUR',
     quoteMode: 'MANUAL',
     instrumentType: 'EQUITY',
     exchangeMic: undefined,

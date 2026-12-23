@@ -1,6 +1,9 @@
 import * as XLSX from '@e965/xlsx';
 import { describe, expect, it } from 'vitest';
-import { parseRenta4Workbooks } from '../src/parser/workbooks';
+import {
+  parseOperationsWorkbook,
+  parseRenta4Workbooks,
+} from '../src/parser/workbooks';
 
 function workbookBytes(
   sheets: Array<[string, unknown[][]]>,
@@ -64,6 +67,37 @@ function statementWorkbook(): ArrayBuffer {
         ['FONDO', 'NUM. PARTIC.', 'VALORACIÓN'],
         ['SAMPLE FUND ALPHA (EUR)', 2, 200],
         ['TOTAL', '', 200],
+      ],
+    ],
+  ]);
+}
+
+function integratedOperationsWorkbook(
+  dates = ['02/02/2026', '03/02/2026', '04/02/2026', '05/02/2026'],
+): ArrayBuffer {
+  return workbookBytes([
+    [
+      'Operaciones',
+      [
+        ['EXTRACTOS DE FONDOS INTEGRADOS'],
+        ['Periodo 01/02/2026 - 28/02/2026'],
+        [],
+        ['FECHA', 'CONCEPTO', 'PARTIS', 'VALOR PARTI.', 'IMP. BRUTO', 'COMIS. FONDOS', 'RETENCIÓN', 'EFECT. DIVISA', 'EFECT. EUR'],
+        ['MANAGER ALPHA'],
+        ['SAMPLE FUND ALPHA', 'EUR', 'IE00B4L5Y983'],
+        [],
+        ['FECHA', 'CONCEPTO', 'PARTIS', 'VALOR PARTI.', 'IMP. BRUTO', 'COMIS. FONDOS', 'RETENCIÓN', 'EFECT. DIVISA', 'EFECT. EUR'],
+        [dates[0], 'SUSCRIPCIÓN NUEVA', 3.333, 30.001, 100, '', '', 100, 100],
+        [dates[1], 'REEMBOLSO TOTAL', 2, 50, 100, 0, 1, 100, 100],
+        [dates[2], 'T. ENTRADA (I) NUEVA', 2, 50, 100, 0, 0, 100, 100],
+        [dates[3], 'T. SALIDA (I) TOTAL', 1, 100, 100, 0, 0, 100, 100],
+        [dates[3], 'VALORACIÓN', '', 40, '', '', '', '', 100],
+        ['', 'Valoración Total Fondos', '', '', '', '', '', '', 100],
+        ['MANAGER BETA'],
+        ['US ADVANTAGE "A" ACC', 'USD', 'LU0225737302'],
+        [],
+        [dates[3], 'SUSCRIPCIÓN', 10, 10.1234, 90, 0, 0, 100, 90],
+        [dates[3], 'VALORACIÓN', '', 9.5, '', '', '', '', 95],
       ],
     ],
   ]);
@@ -179,5 +213,129 @@ describe('Renta 4 workbook parsing', () => {
       'Invalid operation date',
       'Unrecognized statement movement',
     ]);
+  });
+
+  it('detects and parses the integrated hierarchy without a status column', () => {
+    const parsed = parseOperationsWorkbook(integratedOperationsWorkbook());
+
+    expect(parsed.sourceFormat).toBe('INTEGRATED_FUND_STATEMENT');
+    expect(parsed.operations).toHaveLength(5);
+    expect(parsed.operations.map(({ kind }) => kind)).toEqual([
+      'CASH_BUY',
+      'CASH_SELL',
+      'TRANSFER_IN',
+      'TRANSFER_OUT',
+      'CASH_BUY',
+    ]);
+    expect(parsed.operations[0]).toMatchObject({
+      fundName: 'SAMPLE FUND ALPHA',
+      fundManager: 'MANAGER ALPHA',
+      fundIsin: 'IE00B4L5Y983',
+      fundCurrency: 'EUR',
+      sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+      reportUnitPrice: 30.001,
+      grossAccountAmount: 100,
+      nativeCashAmount: 100,
+      eurCashAmount: 100,
+      fxRate: 1,
+    });
+    expect(parsed.operations[0]!.quantity * parsed.operations[0]!.reportUnitPrice!)
+      .not.toBe(parsed.operations[0]!.nativeCashAmount);
+    expect(parsed.operations[4]).toMatchObject({
+      fundName: 'US ADVANTAGE "A" ACC',
+      fundManager: 'MANAGER BETA',
+      fundIsin: 'LU0225737302',
+      fundCurrency: 'USD',
+      reportUnitPrice: 10.1234,
+      grossAccountAmount: 90,
+      nativeCashAmount: 100,
+      eurCashAmount: 90,
+      fxRate: 0.9,
+    });
+    expect(parsed.detectedManagers).toEqual(['MANAGER ALPHA', 'MANAGER BETA']);
+    expect(parsed.fundIdentities).toHaveLength(2);
+    expect(parsed.valuationsIgnored).toBe(2);
+    expect(parsed.issues).toEqual([]);
+  });
+
+  it('detects the legacy schema independently of the filename', () => {
+    const parsed = parseOperationsWorkbook(operationsWorkbook());
+    expect(parsed.sourceFormat).toBe('LEGACY_OPERATIONS');
+    expect(parsed.operations[0]).toMatchObject({
+      sourceFormat: 'LEGACY_OPERATIONS',
+      reportUnitPrice: 100,
+      nativeCashAmount: 250,
+      eurCashAmount: 250,
+    });
+  });
+
+  it('rejects an operations workbook that matches neither supported schema', () => {
+    const unsupported = workbookBytes([
+      ['Operaciones', [['DATE', 'TYPE', 'UNITS']]],
+    ]);
+    expect(() => parseOperationsWorkbook(unsupported)).toThrow(
+      'Unsupported operations workbook',
+    );
+  });
+
+  it('reports missing, invalid, duplicate ISINs and gross/EUR mismatches', () => {
+    const invalid = workbookBytes([
+      ['Operaciones', [
+        ['EXTRACTOS DE FONDOS INTEGRADOS'],
+        ['FECHA', 'CONCEPTO', 'PARTIS', 'VALOR PARTI.', 'IMP. BRUTO', 'COMIS. FONDOS', 'RETENCIÓN', 'EFECT. DIVISA', 'EFECT. EUR'],
+        ['MANAGER'],
+        ['MISSING ISIN', 'EUR', ''],
+        ['01/02/2026', 'SUSCRIPCIÓN', 1, 10, 10, 0, 0, 10, 10],
+        ['INVALID ISIN', 'EUR', 'IE00B4L5Y984'],
+        ['02/02/2026', 'SUSCRIPCIÓN', 1, 10, 10, 0, 0, 10, 10],
+        ['CONFLICT A', 'EUR', 'IE00B4L5Y983'],
+        ['CONFLICT B', 'EUR', 'IE00B4L5Y983'],
+        ['03/02/2026', 'SUSCRIPCIÓN', 1, 10, 11, 0, 0, 10, 10],
+        ['04/02/2026', 'SUSCRIPCIÓN', 1, 10, 10, 0, 0, 11, 10],
+      ]],
+    ]);
+    const parsed = parseOperationsWorkbook(invalid);
+    expect(parsed.issues.map(({ category }) => category)).toEqual(
+      expect.arrayContaining([
+        'Missing fund ISIN',
+        'Invalid fund ISIN',
+        'Duplicate fund ISIN',
+        'Inconsistent integrated EUR amount',
+        'Inconsistent EUR fund amount',
+      ]),
+    );
+  });
+
+  it('blocks disjoint integrated and statement periods before producing mapping rows', () => {
+    const parsed = parseRenta4Workbooks(
+      integratedOperationsWorkbook([
+        '02/02/2021',
+        '03/02/2021',
+        '04/02/2021',
+        '05/02/2021',
+      ]),
+      statementWorkbook(),
+    );
+    expect(parsed.parserDiagnostics.periodCompatibility).toBe('DISJOINT');
+    expect(parsed.issues).toContainEqual(
+      expect.objectContaining({
+        category: 'Report period mismatch',
+      }),
+    );
+  });
+
+  it('warns without blocking a partial operations/statement overlap', () => {
+    const parsed = parseRenta4Workbooks(
+      integratedOperationsWorkbook(),
+      statementWorkbook(),
+    );
+    expect(parsed.parserDiagnostics.periodCompatibility).toBe(
+      'PARTIAL_OVERLAP',
+    );
+    expect(parsed.issues).toContainEqual(
+      expect.objectContaining({
+        category: 'Partial report-period overlap',
+      }),
+    );
   });
 });

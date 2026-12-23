@@ -33,6 +33,49 @@ function operation(
   };
 }
 
+function integratedOperation(
+  key: string,
+  fundName: string,
+  isin: string,
+  currency: 'EUR' | 'USD',
+  kind: OperationRow['kind'],
+  date: string,
+  quantity: number,
+  unitPrice: number,
+  nativeAmount: number,
+  eurAmount: number,
+): OperationRow {
+  return {
+    ...operation(
+      key,
+      fundName,
+      kind.endsWith('OUT') || kind === 'CASH_SELL' ? 'SELL' : 'BUY',
+      date,
+      quantity,
+      eurAmount,
+    ),
+    sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+    fundManager: 'SAMPLE MANAGER',
+    fundIsin: isin,
+    fundCurrency: currency,
+    fundIdentityKey: `INTEGRATED_FUND_STATEMENT|${isin}|${currency}`,
+    kind,
+    operationLabel:
+      kind === 'CASH_BUY'
+        ? 'SUSCRIPCIÓN NUEVA'
+        : kind === 'CASH_SELL'
+          ? 'REEMBOLSO TOTAL'
+          : kind === 'TRANSFER_IN'
+            ? 'T. ENTRADA (I) NUEVA'
+            : 'T. SALIDA (I) TOTAL',
+    reportUnitPrice: unitPrice,
+    nativeCashAmount: nativeAmount,
+    eurCashAmount: eurAmount,
+    grossAccountAmount: eurAmount,
+    fxRate: eurAmount / nativeAmount,
+  };
+}
+
 function cash(
   key: string,
   category: CashMovement['category'],
@@ -61,6 +104,217 @@ function transfer(
 }
 
 describe('Renta 4 activity mapping', () => {
+  it.each([
+    [
+      'SEILERN WORLD GROWTH "UR" (EUR)',
+      'SEILERN WORLD GROWTH UR (EUR)',
+    ],
+    [
+      'POLAR CAP GLB TECHNO "R" (EUR) D',
+      'POLAR CAP GLB TECHNO R (EUR) D',
+    ],
+    [
+      'COMGEST GROWTH EUROPE OPPORT "EUR"',
+      'COMGEST GROWTH EUROPE OPPORT EUR',
+    ],
+    [
+      'POLAR CAP GLB INSURANCE "E" (EUR)',
+      'POLAR CAP GLB INSURANCE E (EUR)',
+    ],
+  ])('matches the quoted 2021 alias %s without a paired review row', (
+    operationName,
+    movementName,
+  ) => {
+    const buy = integratedOperation(
+      `buy-${operationName}`,
+      operationName,
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2021-08-18',
+      2,
+      100,
+      200,
+      200,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash('purchase', 'purchase', '2021-08-18', -200, movementName),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]).toMatchObject({
+      category: 'BUY',
+      isDraft: false,
+      importable: true,
+    });
+    expect(result.groups[0]?.activities[0]?.metadata).toMatchObject({
+      cashMatch: {
+        matchingMethod: 'exact-alias',
+        confidence: 'high',
+        eurAmount: 200,
+      },
+    });
+    expect(result.diagnostics.mapper).toMatchObject({
+      matchedCashTrades: 1,
+      exactAliasCashMatches: 1,
+      fuzzyAliasCashMatches: 0,
+      unmatchedCashMovements: 0,
+    });
+    expect(result.diagnostics.mapper.cashMatchDiagnostics?.[0]).toMatchObject({
+      operationName,
+      operationAmount: 200,
+      operationCurrency: 'EUR',
+      currencyConfirmed: true,
+      matchedMovementKey: 'purchase',
+      matchingMethod: 'exact-alias',
+      candidates: [
+        expect.objectContaining({
+          movementName: movementName,
+          signMatches: true,
+          amountMatches: true,
+          dateMatches: true,
+          nameExact: true,
+          constrained: true,
+        }),
+      ],
+    });
+  });
+
+  it.each([
+    [
+      'DPAM B EQUITIES NEWG "B" (EUR)',
+      'DPAM INV B EQ NEWGEMS SUSTAINABLE B',
+    ],
+    [
+      'BNP PARIBAS ENERGY TRANSITION "C"(EUR)A',
+      'BNP ENERGY TRANSITION C (EUR) ACC',
+    ],
+    [
+      'CT (LUX) I GLOBAL SM "AE" (EUR)',
+      'THREADNEEDLE (LUX) GL SMALL CO AE (EUR',
+    ],
+    [
+      'AB SICAV I - SUSTAINA "A" (EUR) A',
+      'AB FCP I - SUSTAINABL A (EUR)',
+    ],
+    [
+      'GROUPAMA AVENIR EURO "N" (EUR) ACC',
+      'GROUPAMA AVENIR EURO N (EUR)',
+    ],
+  ])('matches the constrained broker abbreviation %s', (
+    operationName,
+    movementName,
+  ) => {
+    const buy = integratedOperation(
+      `buy-${operationName}`,
+      operationName,
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2021-09-01',
+      2,
+      100,
+      200,
+      200,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash('purchase', 'purchase', '2021-09-02', -200, movementName),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups.filter((group) => group.category === 'BUY')).toHaveLength(1);
+    expect(result.groups[0]?.activities[0]?.metadata).toMatchObject({
+      cashMatch: {
+        matchingMethod: 'unique-constrained-fuzzy',
+        dateDistanceDays: 1,
+        eurAmount: 200,
+      },
+    });
+    expect(result.diagnostics.mapper).toMatchObject({
+      matchedCashTrades: 1,
+      exactAliasCashMatches: 0,
+      fuzzyAliasCashMatches: 1,
+      ambiguousCashMatches: 0,
+    });
+  });
+
+  it('leaves tied fuzzy candidates unmatched without reusing either cash row', () => {
+    const buy = integratedOperation(
+      'buy',
+      'DWS GLOBAL NEWG "A" (EUR)',
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2021-09-01',
+      2,
+      100,
+      200,
+      200,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash('purchase-1', 'purchase', '2021-09-01', -200, 'DWS INV GLB NEWGEMS A'),
+        cash('purchase-2', 'purchase', '2021-09-01', -200, 'DWS INV GLB NEWGEMS A'),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups.filter((group) => group.category === 'Unmatched BUY'))
+      .toHaveLength(1);
+    expect(result.groups.filter((group) =>
+      group.category === 'Unmatched fund cash movement',
+    )).toHaveLength(2);
+    expect(result.groups.every((group) =>
+      !group.importable || group.isDraft,
+    )).toBe(true);
+    expect(result.groups[0]?.reviewReason).toContain('too close');
+    expect(result.diagnostics.mapper.matchedCashTrades).toBe(0);
+  });
+
+  it('does not fuzzy-match a close name with a different share class', () => {
+    const buy = integratedOperation(
+      'buy',
+      'SAMPLE WORLD GROWTH "A" (EUR)',
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2021-09-01',
+      2,
+      100,
+      200,
+      200,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash(
+          'purchase',
+          'purchase',
+          '2021-09-01',
+          -200,
+          'SAMPLE WORLD GROWTH B',
+        ),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.diagnostics.mapper.matchedCashTrades).toBe(0);
+    expect(result.groups.filter((group) => group.category === 'Unmatched BUY'))
+      .toHaveLength(1);
+  });
+
   it('creates a same-arrival-date conversion and retains both original dates in metadata', () => {
     const result = mapToActivities({
       operations: [
@@ -171,6 +425,114 @@ describe('Renta 4 activity mapping', () => {
 
     expect(atLimit.groups.some((group) => group.category === 'Fund conversion')).toBe(true);
     expect(outsideLimit.groups.some((group) => group.category === 'Fund conversion')).toBe(false);
+  });
+
+  it('keeps year-end outgoing legs as explicit non-importable boundary reviews', () => {
+    const operations = [750, 1000, 200].map((amount, index) =>
+      operation(
+        `sell-${index}`,
+        'AB SICAV I - SUSTAINA "A" (EUR) A',
+        'SELL',
+        '2021-12-31',
+        amount / 10,
+        amount,
+      ),
+    );
+    const result = mapToActivities({
+      operations,
+      cashMovements: [],
+      transfers: [],
+      issues: [],
+      parserDiagnostics: {
+        operations: 3,
+        transferOut: 3,
+        transferIn: 0,
+        cashBuys: 0,
+        cashSells: 0,
+        cashMovements: 0,
+        statementTransfers: 0,
+        issues: 0,
+        operationsDateRange: {
+          from: '2021-12-31',
+          to: '2021-12-31',
+        },
+        statementDateRange: {
+          from: '2021-01-01',
+          to: '2021-12-31',
+        },
+      },
+    });
+
+    const reviews = result.groups.filter(
+      (group) => group.category === 'Unmatched fund transfer operation',
+    );
+    expect(reviews).toHaveLength(3);
+    expect(reviews.every((group) =>
+      !group.importable &&
+      group.reviewReason?.includes('report boundary') &&
+      group.reviewReason?.includes('destination TRANSFER_IN/arrival leg'),
+    )).toBe(true);
+    expect(result.diagnostics.mapper.boundaryTransferReviews).toBe(3);
+    expect(result.groups.some(
+      (group) => group.category === 'SELL' ||
+        group.category === 'Unmatched SELL',
+    )).toBe(false);
+  });
+
+  it('pairs a buffered following-year arrival as a complete conversion', () => {
+    const source = operation(
+      'sell',
+      'SAMPLE SOURCE FUND',
+      'SELL',
+      '2021-12-31',
+      4,
+      400,
+    );
+    const destination = operation(
+      'buy',
+      'SAMPLE DESTINATION FUND',
+      'BUY',
+      '2022-01-03',
+      5,
+      400,
+    );
+    const result = mapToActivities({
+      operations: [source, destination],
+      cashMovements: [],
+      transfers: [
+        transfer(
+          'switch',
+          source.fundName,
+          destination.fundName,
+          '2022-01-03',
+          400,
+        ),
+      ],
+      issues: [],
+      parserDiagnostics: {
+        operations: 2,
+        transferOut: 1,
+        transferIn: 1,
+        cashBuys: 0,
+        cashSells: 0,
+        cashMovements: 0,
+        statementTransfers: 1,
+        issues: 0,
+        operationsDateRange: {
+          from: '2021-12-31',
+          to: '2022-01-03',
+        },
+        statementDateRange: {
+          from: '2021-12-31',
+          to: '2022-01-03',
+        },
+      },
+    });
+
+    expect(result.groups.filter(
+      (group) => group.category === 'Fund conversion',
+    )).toHaveLength(1);
+    expect(result.diagnostics.mapper.boundaryTransferReviews).toBe(0);
   });
 
   it('keeps duplicate same-day candidates as separate drafts and blocks unmatched cash trades', () => {
@@ -586,5 +948,288 @@ describe('Renta 4 activity mapping', () => {
       (group) => group.category === 'TAX' &&
         group.reviewReason?.includes('No uniquely matched cash withholding'),
     ).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('uses reported EUR NAV and explicit EUR cash for an integrated purchase', () => {
+    const buy = integratedOperation(
+      'buy-eur',
+      'SAMPLE EUR FUND',
+      'IE00B4L5Y983',
+      'EUR',
+      'CASH_BUY',
+      '2026-02-02',
+      3.333,
+      30.001,
+      100,
+      100,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash('purchase-eur', 'purchase', '2026-02-02', -100, buy.fundName),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups[0]?.activities[0]).toMatchObject({
+      currency: 'EUR',
+      quoteCcy: 'EUR',
+      quantity: 3.333,
+      unitPrice: 30.001,
+      amount: 100,
+      fxRate: 1,
+    });
+    expect(result.groups[0]?.activities[0]?.metadata).toMatchObject({
+      operation: {
+        sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+        reportedUnitPrice: 30.001,
+        nativeCashAmount: 100,
+        eurCashAmount: 100,
+      },
+    });
+  });
+
+  it('maps a USD purchase with native amount, reported NAV, and EUR/native FX', () => {
+    const buy = integratedOperation(
+      'buy-usd',
+      'US ADVANTAGE "A" ACC',
+      'LU0225737302',
+      'USD',
+      'CASH_BUY',
+      '2026-02-03',
+      10,
+      10.1234,
+      100,
+      90,
+    );
+    const result = mapToActivities({
+      operations: [buy],
+      cashMovements: [
+        cash('purchase-usd', 'purchase', '2026-02-03', -90, buy.fundName),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(result.groups[0]?.activities[0]).toMatchObject({
+      symbol: 'LU0225737302',
+      currency: 'USD',
+      quoteCcy: 'USD',
+      unitPrice: 10.1234,
+      amount: 100,
+      fxRate: 0.9,
+    });
+    expect(result.groups[0]?.reviewDetails).toEqual(
+      expect.arrayContaining([
+        'Native amount: 100 USD',
+        'EUR amount: 90 EUR',
+        'Implied FX: 0.9 EUR per USD',
+      ]),
+    );
+  });
+
+  it('keeps a same-currency integrated conversion with identity metadata', () => {
+    const source = integratedOperation(
+      'out',
+      'SAMPLE EUR SOURCE',
+      'IE00B4L5Y983',
+      'EUR',
+      'TRANSFER_OUT',
+      '2026-03-01',
+      4,
+      25,
+      100,
+      100,
+    );
+    const destination = integratedOperation(
+      'in',
+      'SAMPLE EUR DESTINATION',
+      'IE00B3RBWM25',
+      'EUR',
+      'TRANSFER_IN',
+      '2026-03-03',
+      5,
+      20,
+      100,
+      100,
+    );
+    const result = mapToActivities({
+      operations: [source, destination],
+      cashMovements: [],
+      transfers: [
+        transfer(
+          'switch',
+          source.fundName,
+          destination.fundName,
+          '2026-03-03',
+          100,
+        ),
+      ],
+      issues: [],
+    });
+
+    const conversion = result.groups.find(
+      (group) => group.category === 'Fund conversion',
+    )!;
+    expect(conversion.importable).toBe(true);
+    expect(conversion.activities).toHaveLength(2);
+    expect(conversion.activities[0]?.metadata).toMatchObject({
+      transfer: {
+        operationFormat: 'INTEGRATED_FUND_STATEMENT',
+        sourceIsin: 'IE00B4L5Y983',
+        destinationIsin: 'IE00B3RBWM25',
+        sourceFundCurrency: 'EUR',
+        destinationFundCurrency: 'EUR',
+      },
+    });
+  });
+
+  it('blocks USD to EUR conversions as review-only candidates', () => {
+    const source = integratedOperation(
+      'out',
+      'US ADVANTAGE "A" ACC',
+      'LU0225737302',
+      'USD',
+      'TRANSFER_OUT',
+      '2026-03-01',
+      10,
+      10,
+      100,
+      90,
+    );
+    const destination = integratedOperation(
+      'in',
+      'SAMPLE EUR DESTINATION',
+      'IE00B4L5Y983',
+      'EUR',
+      'TRANSFER_IN',
+      '2026-03-03',
+      4.5,
+      20,
+      90,
+      90,
+    );
+    const result = mapToActivities({
+      operations: [source, destination],
+      cashMovements: [],
+      transfers: [
+        transfer(
+          'switch-cross',
+          source.fundName,
+          destination.fundName,
+          '2026-03-03',
+          90,
+        ),
+      ],
+      issues: [],
+    });
+
+    const blocked = result.groups.find(
+      (group) => group.category === 'Cross-currency fund conversion',
+    )!;
+    expect(blocked).toMatchObject({
+      importable: false,
+      activities: [],
+    });
+    expect(blocked.reviewReason).toContain(
+      'same quote currency',
+    );
+    expect(result.diagnostics.mapper).toMatchObject({
+      crossCurrencyConversionCandidates: 1,
+      blockedCrossCurrencyConversions: 1,
+      conversionMatches: 1,
+      conversionActivities: 0,
+    });
+  });
+
+  it('warns and blocks equivalent rows supplied in both operation formats', () => {
+    const legacy = {
+      ...operation(
+        'legacy-1',
+        'SAMPLE FUND',
+        'BUY',
+        '2026-04-02',
+        2,
+        100,
+      ),
+      kind: 'CASH_BUY' as const,
+      operationLabel: 'SUSCRIPCIÓN',
+      canonicalFingerprint: 'same-operation',
+      sourceFormat: 'LEGACY_OPERATIONS' as const,
+    };
+    const integrated = {
+      ...integratedOperation(
+        'integrated-1',
+        'SAMPLE FUND',
+        'IE00B4L5Y983',
+        'EUR',
+        'CASH_BUY',
+        '2026-04-02',
+        2,
+        50,
+        100,
+        100,
+      ),
+      canonicalFingerprint: 'same-operation',
+    };
+    const result = mapToActivities({
+      operations: [legacy, integrated],
+      cashMovements: [
+        cash('purchase', 'purchase', '2026-04-02', -100, 'SAMPLE FUND'),
+      ],
+      transfers: [],
+      issues: [],
+    });
+
+    expect(
+      result.groups.filter(
+        (group) => group.category === 'Cross-format duplicate operation',
+      ),
+    ).toHaveLength(2);
+    expect(result.groups.some((group) => group.activities.length > 0)).toBe(false);
+  });
+
+  it('returns only blocking review groups for disjoint report periods', () => {
+    const result = mapToActivities({
+      operations: [
+        {
+          ...operation(
+            'buy',
+            'SAMPLE FUND',
+            'BUY',
+            '2021-04-02',
+            2,
+            100,
+          ),
+          kind: 'CASH_BUY',
+          sourceFormat: 'INTEGRATED_FUND_STATEMENT',
+        },
+      ],
+      cashMovements: [
+        cash('purchase', 'purchase', '2026-04-02', -100, 'SAMPLE FUND'),
+      ],
+      transfers: [],
+      issues: [{
+        key: 'period-mismatch-disjoint',
+        category: 'Report period mismatch',
+        summary: 'Periods do not overlap.',
+      }],
+      parserDiagnostics: {
+        operations: 1,
+        transferOut: 0,
+        transferIn: 0,
+        cashBuys: 1,
+        cashSells: 0,
+        cashMovements: 1,
+        statementTransfers: 0,
+        issues: 1,
+        periodCompatibility: 'DISJOINT',
+      },
+    });
+
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]?.importable).toBe(false);
+    expect(result.groups.flatMap((group) => group.activities)).toEqual([]);
   });
 });
