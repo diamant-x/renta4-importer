@@ -31,13 +31,18 @@ import { buildInfo } from '../build-info';
 import { mapToActivities } from '../parser/mapper';
 import { parseRenta4Workbooks } from '../parser/workbooks';
 import type { MappingResult, ReviewGroup } from '../parser/types';
+import type { FundIdentity } from '../parser/types';
 import {
   applyFundDecision,
   decisionLabel,
-  fundNames,
+  fundActivityKey,
   groupHasResolvedFunds,
 } from '../fund-resolution';
 import type { FundDecision, FundDecisions } from '../fund-resolution';
+import {
+  isValidIsin,
+  uniqueFundIdentities,
+} from '../fund-identity';
 import {
   mergeValidatedActivity,
   selectValidatedActivities,
@@ -64,6 +69,10 @@ function formatAmount(amount?: number): string {
       }).format(amount);
 }
 
+function formatRange(range?: { from: string; to: string }): string {
+  return range ? `${range.from} → ${range.to}` : 'Not available';
+}
+
 function DiagnosticsPanel({ mapping }: { mapping?: MappingResult }) {
   const buildRows = [
     ['Version', buildInfo.version],
@@ -73,13 +82,50 @@ function DiagnosticsPanel({ mapping }: { mapping?: MappingResult }) {
   ];
   const parserRows = mapping
     ? [
+        [
+          'Operations source',
+          mapping.diagnostics.parser.operationsSourceFormat ?? 'Unknown',
+        ],
         ['Operations', mapping.diagnostics.parser.operations],
+        [
+          'Operations period',
+          formatRange(mapping.diagnostics.parser.operationsDateRange),
+        ],
+        [
+          'Statement period',
+          formatRange(mapping.diagnostics.parser.statementDateRange),
+        ],
+        [
+          'Period compatibility',
+          mapping.diagnostics.parser.periodCompatibility ?? 'UNKNOWN',
+        ],
         ['Transfer out', mapping.diagnostics.parser.transferOut],
         ['Transfer in', mapping.diagnostics.parser.transferIn],
         ['Cash buys', mapping.diagnostics.parser.cashBuys],
         ['Cash sells', mapping.diagnostics.parser.cashSells],
         ['Cash movements', mapping.diagnostics.parser.cashMovements],
         ['Statement transfers', mapping.diagnostics.parser.statementTransfers],
+        [
+          'Managers',
+          mapping.diagnostics.parser.detectedManagers?.join(', ') || '—',
+        ],
+        [
+          'Fund identities',
+          mapping.diagnostics.parser.fundIdentityCount ?? 0,
+        ],
+        ['ISINs', mapping.diagnostics.parser.isinCount ?? 0],
+        ['Valid ISINs', mapping.diagnostics.parser.validIsinCount ?? 0],
+        ['Missing ISINs', mapping.diagnostics.parser.missingIsinCount ?? 0],
+        ['Invalid ISINs', mapping.diagnostics.parser.invalidIsinCount ?? 0],
+        ['Valuations ignored', mapping.diagnostics.parser.valuationsIgnored ?? 0],
+        [
+          'Native currencies',
+          mapping.diagnostics.parser.nativeCurrencies?.join(', ') || '—',
+        ],
+        [
+          'Non-EUR operations',
+          mapping.diagnostics.parser.nonEurOperations ?? 0,
+        ],
         ['Parser issues', mapping.diagnostics.parser.issues],
       ]
     : [];
@@ -96,6 +142,22 @@ function DiagnosticsPanel({ mapping }: { mapping?: MappingResult }) {
         [
           'Unmatched fund cash movements',
           mapping.diagnostics.mapper.unmatchedCashMovements,
+        ],
+        [
+          'ISIN-backed operations',
+          mapping.diagnostics.mapper.isinBackedOperations ?? 0,
+        ],
+        [
+          'Missing-ISIN operations',
+          mapping.diagnostics.mapper.missingIsinOperations ?? 0,
+        ],
+        [
+          'Cross-currency candidates',
+          mapping.diagnostics.mapper.crossCurrencyConversionCandidates ?? 0,
+        ],
+        [
+          'Blocked cross-currency conversions',
+          mapping.diagnostics.mapper.blockedCrossCurrencyConversions ?? 0,
         ],
         ['Ready groups', mapping.diagnostics.mapper.readyGroups],
         ['Draft groups', mapping.diagnostics.mapper.draftGroups],
@@ -157,7 +219,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   const [operationsFile, setOperationsFile] = useState<File | null>(null);
   const [statementFile, setStatementFile] = useState<File | null>(null);
   const [mapping, setMapping] = useState<MappingResult | null>(null);
-  const [funds, setFunds] = useState<string[]>([]);
+  const [funds, setFunds] = useState<FundIdentity[]>([]);
   const [fundDecisions, setFundDecisions] = useState<FundDecisions>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [validated, setValidated] = useState<ActivityImport[] | null>(null);
@@ -208,11 +270,11 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   const invalidCount =
     validated?.filter((row) => !row.isValid && !row.duplicateOfId && row.duplicateOfLineNumber == null).length ?? 0;
 
-  const updateFundDecision = (fundName: string, decision?: FundDecision) => {
+  const updateFundDecision = (fundKey: string, decision?: FundDecision) => {
     setFundDecisions((current) => {
       const next = { ...current };
-      if (decision) next[fundName] = decision;
-      else delete next[fundName];
+      if (decision) next[fundKey] = decision;
+      else delete next[fundKey];
       return next;
     });
     setValidated(null);
@@ -264,8 +326,21 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
       );
       const next = mapToActivities(parsed);
       setMapping(next);
-      setFunds(fundNames(parsed.operations));
-      setFundDecisions({});
+      const identities = uniqueFundIdentities(parsed.operations);
+      setFunds(identities);
+      setFundDecisions(
+        Object.fromEntries(
+          identities
+            .filter(
+              (identity) =>
+                identity.fundIsin && isValidIsin(identity.fundIsin),
+            )
+            .map((identity) => [
+              identity.key,
+              { kind: 'isin' as const, isin: identity.fundIsin! },
+            ]),
+        ),
+      );
       setSelected(
         new Set(
           next.groups.filter((group) => group.importable && !group.isDraft).map((group) => group.id),
@@ -450,7 +525,12 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                     >
                       <Icons.UploadSimple className="h-10 w-10 text-muted-foreground mb-2" />
                       <strong>Operations workbook</strong>
-                      <span>Listado de Operaciones de Fondos de Inversión</span>
+                      <span>
+                        Listado de Operaciones de Fondos de Inversión
+                        <br />
+                        or Extractos de Fondos Integrados
+                      </span>
+                      <small>A same-period statement workbook is still required.</small>
                       <input
                         type="file"
                         accept=".xls,.xlsx"
@@ -473,7 +553,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                     >
                       <Icons.UploadSimple className="h-10 w-10 text-muted-foreground mb-2" />
                       <strong>Statement workbook</strong>
-                      <span>Extracto de Patrimonio</span>
+                      <span>Same-period Extracto de Patrimonio</span>
                       <input
                         type="file"
                         accept=".xls,.xlsx"
@@ -535,15 +615,26 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
 
       {stage === 'funds' && mapping && (
         <>
-          <PageHeader heading="Identify funds" text={`${funds.length} distinct fund names found`} dragRegion={false} />
+          <PageHeader heading="Identify funds" text={`${funds.length} distinct fund identities found`} dragRegion={false} />
           <PageContent>
+            {mapping.diagnostics.parser.periodCompatibility === 'DISJOINT' && (
+              <Alert variant="error" className="mb-4">
+                <Icons.AlertCircle className="h-4 w-4" />
+                <AlertTitle>Report periods do not overlap</AlertTitle>
+                <AlertDescription>
+                  Choose an Extracto de Patrimonio covering the operations period.
+                  No activities from this pair can be imported.
+                </AlertDescription>
+              </Alert>
+            )}
+            <DiagnosticsPanel mapping={mapping} />
             <FundResolution
               ctx={ctx}
-              names={funds}
+              identities={funds}
               initialSymbols={Object.fromEntries(mapping.groups.flatMap((group) =>
                 group.activities.flatMap((activity) =>
-                  activity.symbolName && activity.symbol
-                    ? [[activity.symbolName, activity.symbol]]
+                  fundActivityKey(activity) && activity.symbolName && activity.symbol
+                    ? [[fundActivityKey(activity)!, activity.symbol]]
                     : [],
                 ),
               ))}
@@ -572,6 +663,16 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
               </Alert>
             )}
             <DiagnosticsPanel mapping={mapping} />
+            {mapping.diagnostics.parser.periodCompatibility === 'DISJOINT' && (
+              <Alert variant="error" className="mb-4">
+                <Icons.AlertCircle className="h-4 w-4" />
+                <AlertTitle>Activity mapping blocked</AlertTitle>
+                <AlertDescription>
+                  The operations and statement date ranges are disjoint. Replace
+                  one of the workbooks with a same-period export before importing.
+                </AlertDescription>
+              </Alert>
+            )}
             <Card aria-labelledby="review-heading">
               <CardHeader>
                 <div className="r4-section-heading">
@@ -681,7 +782,13 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                                 <span>
                                   {activity.symbolName ?? activity.activityType}
                                 </span>
-                                {activity.symbolName ? decisionLabel(fundDecisions[activity.symbolName]) : '—'}
+                                {activity.symbolName
+                                  ? decisionLabel(
+                                      fundDecisions[
+                                        fundActivityKey(activity) ?? ''
+                                      ],
+                                    )
+                                  : '—'}
                               </label>
                             ))}
                           </div>
@@ -737,7 +844,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             </Table>
 
           <p className="r4-hint">
-            Unmatched complete cash fund operations can be imported as DRAFT
+            Cross-currency transfers require review and cannot be imported as
+            Wealthfolio conversions. Unmatched complete cash fund operations can be imported as DRAFT
             activities for correction. Unmatched transfer operations and
             statement-only fund movements remain review-only. Fund conversions
             are posted on the arrival date with the original execution dates

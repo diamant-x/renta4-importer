@@ -20,6 +20,30 @@ export interface MappingResult {
   diagnostics: MappingDiagnostics;
 }
 
+export type OperationsSourceFormat =
+  | 'LEGACY_OPERATIONS'
+  | 'INTEGRATED_FUND_STATEMENT';
+
+export interface DateRange {
+  from: string;
+  to: string;
+}
+
+export type PeriodCompatibility =
+  | 'SAME_PERIOD'
+  | 'PARTIAL_OVERLAP'
+  | 'DISJOINT'
+  | 'UNKNOWN';
+
+export interface FundIdentity {
+  key: string;
+  fundName: string;
+  fundManager?: string;
+  fundIsin?: string;
+  fundCurrency: string;
+  sourceFormat: OperationsSourceFormat;
+}
+
 export interface ParserDiagnostics {
   operations: number;
   transferOut: number;
@@ -29,6 +53,22 @@ export interface ParserDiagnostics {
   cashMovements: number;
   statementTransfers: number;
   issues: number;
+  operationsSourceFormat?: OperationsSourceFormat;
+  operationsDateRange?: DateRange;
+  cashStatementDateRange?: DateRange;
+  statementTransfersDateRange?: DateRange;
+  statementDateRange?: DateRange;
+  periodCompatibility?: PeriodCompatibility;
+  detectedManagers?: string[];
+  fundIdentities?: FundIdentity[];
+  fundIdentityCount?: number;
+  isinCount?: number;
+  validIsinCount?: number;
+  missingIsinCount?: number;
+  invalidIsinCount?: number;
+  valuationsIgnored?: number;
+  nativeCurrencies?: string[];
+  nonEurOperations?: number;
 }
 
 export interface MapperDiagnostics {
@@ -42,6 +82,11 @@ export interface MapperDiagnostics {
   draftGroups: number;
   reviewGroups: number;
   activities: number;
+  isinBackedOperations?: number;
+  missingIsinOperations?: number;
+  crossCurrencyConversionCandidates?: number;
+  blockedCrossCurrencyConversions?: number;
+  periodCompatibility?: PeriodCompatibility;
 }
 
 export interface MappingDiagnostics {
@@ -53,17 +98,29 @@ export interface OperationRow {
   key: string;
   date: string;
   fundName: string;
+  fundManager?: string;
+  fundIsin?: string;
+  fundCurrency?: string;
+  sourceFormat?: OperationsSourceFormat;
+  fundIdentityKey?: string;
   currencyConfirmed: boolean;
   direction: 'BUY' | 'SELL';
   kind: OperationKind;
   operationLabel: string;
   quantity: number;
+  reportUnitPrice?: number;
   currencyGrossAmount: number;
   grossAmount: number;
+  grossAccountAmount?: number;
+  nativeCashAmount?: number;
+  eurCashAmount?: number;
+  fxRate?: number;
   netAmount?: number;
   commission: number;
   withholding: number;
   rowNumber: number;
+  sourceRowNumber?: number;
+  canonicalFingerprint?: string;
 }
 
 export type OperationKind =
@@ -101,14 +158,23 @@ export interface WorkbookIssue {
 export interface TransferMetadata {
   transferDate: string;
   transferRowNumber: number;
+  operationFormat: OperationsSourceFormat | 'MIXED';
   sourceOperationDate: string;
   sourceOperationRowNumber: number;
   sourceOperationKind: OperationKind;
   sourceOperationLabel: string;
+  sourceIsin?: string;
+  sourceFundCurrency: string;
+  sourceNativeAmount?: number;
+  sourceEurAmount: number;
   destinationOperationDate: string;
   destinationOperationRowNumber: number;
   destinationOperationKind: OperationKind;
   destinationOperationLabel: string;
+  destinationIsin?: string;
+  destinationFundCurrency: string;
+  destinationNativeAmount?: number;
+  destinationEurAmount: number;
   sourceGrossAmount: number;
   destinationGrossAmount: number;
   amountDifference: number;

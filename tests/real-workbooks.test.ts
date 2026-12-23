@@ -1,10 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { mapToActivities } from '../src/parser/mapper';
-import { parseRenta4Workbooks } from '../src/parser/workbooks';
+import {
+  parseOperationsWorkbook,
+  parseRenta4Workbooks,
+} from '../src/parser/workbooks';
+import { isValidIsin } from '../src/fund-identity';
 
 const operationsPath = process.env.R4_OPERATIONS_WORKBOOK;
 const statementPath = process.env.R4_STATEMENT_WORKBOOK;
+const integratedOperationsPath =
+  process.env.R4_INTEGRATED_OPERATIONS_WORKBOOK;
 const realWorkbookTest =
   operationsPath && statementPath ? it : it.skip;
 
@@ -51,4 +57,47 @@ describe('production Renta 4 workbooks', () => {
     expect(mapped.groups.filter((group) => group.category === 'FEE')).toHaveLength(8);
     expect(mapped.groups.filter((group) => group.category === 'TAX')).toHaveLength(2);
   });
+
+  (integratedOperationsPath ? it : it.skip)(
+    'parses the supplied integrated workbook without a matching statement',
+    () => {
+      const parsed = parseOperationsWorkbook(
+        arrayBuffer(integratedOperationsPath!),
+      );
+
+      expect(parsed.sourceFormat).toBe('INTEGRATED_FUND_STATEMENT');
+      expect(parsed.operations).toHaveLength(161);
+      expect(
+        parsed.operations.filter(({ kind }) => kind === 'CASH_BUY'),
+      ).toHaveLength(108);
+      expect(
+        parsed.operations.filter(({ kind }) => kind === 'CASH_SELL'),
+      ).toHaveLength(2);
+      expect(
+        parsed.operations.filter(({ kind }) => kind === 'TRANSFER_IN'),
+      ).toHaveLength(24);
+      expect(
+        parsed.operations.filter(({ kind }) => kind === 'TRANSFER_OUT'),
+      ).toHaveLength(27);
+      expect(parsed.fundIdentities).toHaveLength(16);
+      expect(
+        parsed.fundIdentities.filter(
+          (identity) =>
+            identity.fundIsin && isValidIsin(identity.fundIsin),
+        ),
+      ).toHaveLength(16);
+      expect(
+        parsed.fundIdentities.filter(
+          (identity) => identity.fundCurrency === 'EUR',
+        ),
+      ).toHaveLength(15);
+      expect(
+        parsed.fundIdentities.filter(
+          (identity) => identity.fundCurrency === 'USD',
+        ),
+      ).toHaveLength(1);
+      expect(parsed.valuationsIgnored).toBe(16);
+      expect(parsed.issues).toEqual([]);
+    },
+  );
 });

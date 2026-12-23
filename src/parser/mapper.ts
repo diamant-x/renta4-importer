@@ -3,6 +3,7 @@ import type {
   ActivityDraft,
   CashMovement,
   FundTransfer,
+  MappingDiagnostics,
   MappingResult,
   OperationRow,
   ParserDiagnostics,
@@ -11,6 +12,12 @@ import type {
   WorkbookIssue,
 } from './types';
 import { activityTypeLabel } from './types';
+import {
+  isValidIsin,
+  normalizeFundAlias,
+  operationFundIdentity,
+} from '../fund-identity';
+import type { FundActivityDraft } from '../fund-resolution';
 
 const normalize = (value: string) =>
   value
@@ -20,7 +27,7 @@ const normalize = (value: string) =>
     .toLowerCase()
     .replace(/\s+/g, ' ');
 const normalizeFund = (value: string) =>
-  normalize(value).replace(/\s*\(eur\)\s*$/, '');
+  normalizeFundAlias(value);
 
 const roundPrice = (value: number) => Math.round(value * 1e10) / 1e10;
 const roundAmount = (value: number) => Math.round(value * 100) / 100;
@@ -234,35 +241,65 @@ function tradeActivity(
   operation: OperationRow,
   isDraft: boolean,
   movement?: CashMovement,
-): ActivityDraft {
+): FundActivityDraft {
+  const integrated =
+    operation.sourceFormat === 'INTEGRATED_FUND_STATEMENT';
+  const currency = operation.fundCurrency ?? 'EUR';
+  const amount =
+    integrated && operation.nativeCashAmount !== undefined
+      ? operation.nativeCashAmount
+      : operation.grossAmount;
+  const unitPrice =
+    integrated && operation.reportUnitPrice !== undefined
+      ? operation.reportUnitPrice
+      : roundPrice(operation.grossAmount / operation.quantity);
   return {
     activityType: operation.direction,
     date: operation.date,
-    symbol: fundSymbol(operation.fundName),
+    symbol: operation.fundIsin ?? fundSymbol(operation.fundName),
     symbolName: operation.fundName,
-    quoteCcy: 'EUR',
+    fundIdentity: operationFundIdentity(operation),
+    quoteCcy: currency,
     quoteMode: 'MANUAL',
     instrumentType: 'EQUITY',
     quantity: operation.quantity,
-    unitPrice: roundPrice(operation.grossAmount / operation.quantity),
-    amount: operation.grossAmount,
-    currency: 'EUR',
+    unitPrice,
+    amount,
+    currency,
+    fxRate: integrated ? operation.fxRate : undefined,
     fee: operation.commission || undefined,
     isValid: true,
     isDraft,
     sourceRecordId: operation.key,
-    metadata: movement
-      ? {
-          cashMatch: {
+    metadata: {
+      operation: {
+        sourceFormat: operation.sourceFormat ?? 'LEGACY_OPERATIONS',
+        sourceRowNumber: operation.sourceRowNumber ?? operation.rowNumber,
+        operationLabel: operation.operationLabel,
+        fundName: operation.fundName,
+        fundManager: operation.fundManager,
+        fundIsin: operation.fundIsin,
+        fundCurrency: currency,
+        reportedUnitPrice: operation.reportUnitPrice,
+        nativeCashAmount: operation.nativeCashAmount,
+        eurCashAmount: operation.eurCashAmount,
+        grossAccountAmount:
+          operation.grossAccountAmount ?? operation.grossAmount,
+        fxRate: operation.fxRate,
+      },
+      ...(movement
+        ? {
+            cashMatch: {
             operationDate: operation.date,
             movementDate: movement.date,
             movementRowNumber: movement.rowNumber,
             movementRecordId: movement.key,
             matchingWindowDays: 3,
             matchingMethod: 'global-minimum-date-distance',
-          },
-        }
-      : undefined,
+            },
+          }
+        : {}),
+    },
   };
 }
 
@@ -272,18 +309,20 @@ function conversionActivity(
   date: string,
   sourceGroupId: string,
   metadata: { transfer: TransferMetadata },
-): ActivityDraft {
+): FundActivityDraft {
+  const currency = operation.fundCurrency ?? 'EUR';
   return {
     activityType: 'ADJUSTMENT',
     subtype,
     date,
-    symbol: fundSymbol(operation.fundName),
+    symbol: operation.fundIsin ?? fundSymbol(operation.fundName),
     symbolName: operation.fundName,
-    quoteCcy: 'EUR',
+    fundIdentity: operationFundIdentity(operation),
+    quoteCcy: currency,
     quoteMode: 'MANUAL',
     instrumentType: 'EQUITY',
     quantity: operation.quantity,
-    currency: 'EUR',
+    currency,
     fee: 0,
     tax: 0,
     sourceGroupId,
@@ -472,6 +511,29 @@ function operationMatchesCash(
   );
 }
 
+function equivalentCrossFormatOperations(
+  operations: OperationRow[],
+): Set<string> {
+  const byFingerprint = new Map<string, OperationRow[]>();
+  for (const operation of operations) {
+    if (!operation.canonicalFingerprint) continue;
+    byFingerprint.set(operation.canonicalFingerprint, [
+      ...(byFingerprint.get(operation.canonicalFingerprint) ?? []),
+      operation,
+    ]);
+  }
+  return new Set(
+    [...byFingerprint.values()]
+      .filter((rows) =>
+        new Set(
+          rows.map((row) => row.sourceFormat ?? 'LEGACY_OPERATIONS'),
+        ).size > 1,
+      )
+      .flat()
+      .map((row) => row.key),
+  );
+}
+
 function cashActivity(movement: CashMovement): ActivityDraft {
   let activityType: ActivityType;
   let summary: string;
@@ -536,13 +598,47 @@ export function mapToActivities(input: {
     cashMovements: cashMovements.length,
     statementTransfers: transfers.length,
     issues: issues.length,
+    periodCompatibility: 'UNKNOWN',
   };
   const groups = issues.map(issueGroup);
-  const repeatedOperations = repeatedKeys(operations, 'operation');
+  if (parserDiagnostics.periodCompatibility === 'DISJOINT') {
+    return {
+      groups,
+      diagnostics: {
+        parser: parserDiagnostics,
+        mapper: emptyMapperDiagnostics('DISJOINT', groups.length),
+      },
+    };
+  }
+  const crossFormatDuplicates = equivalentCrossFormatOperations(operations);
+  for (const operation of operations) {
+    if (!crossFormatDuplicates.has(operation.key)) continue;
+    groups.push(
+      makeGroup(
+        `cross-format-${operation.key}`,
+        operation.date,
+        'Cross-format duplicate operation',
+        operation.fundName,
+        [],
+        {
+          amount: operation.grossAmount,
+          importable: false,
+          reviewReason:
+            'Equivalent canonical rows occur in legacy and integrated operations inputs; do not import overlapping reports together.',
+        },
+      ),
+    );
+  }
+  const mappingOperations = operations.filter(
+    (operation) => !crossFormatDuplicates.has(operation.key),
+  );
+  const repeatedOperations = repeatedKeys(mappingOperations, 'operation');
   const repeatedMovements = repeatedKeys(cashMovements, 'cash');
-  const transferMatching = matchTransfers(operations, transfers);
+  const transferMatching = matchTransfers(mappingOperations, transfers);
   const transferMatches = transferMatching.matches;
   const convertedOperationKeys = new Set<string>();
+  let blockedCrossCurrencyConversions = 0;
+  let crossCurrencyConversionCandidates = 0;
 
   for (const transfer of transfers) {
     const candidate = transferMatches.get(transfer.key);
@@ -575,14 +671,29 @@ export function mapToActivities(input: {
     const transferMetadata: TransferMetadata = {
       transferDate: transfer.date,
       transferRowNumber: transfer.rowNumber,
+      operationFormat:
+        (candidate.source.sourceFormat ?? 'LEGACY_OPERATIONS') ===
+        (candidate.destination.sourceFormat ?? 'LEGACY_OPERATIONS')
+          ? candidate.source.sourceFormat ?? 'LEGACY_OPERATIONS'
+          : 'MIXED',
       sourceOperationDate: candidate.source.date,
       sourceOperationRowNumber: candidate.source.rowNumber,
       sourceOperationKind: candidate.source.kind,
       sourceOperationLabel: candidate.source.operationLabel,
+      sourceIsin: candidate.source.fundIsin,
+      sourceFundCurrency: candidate.source.fundCurrency ?? 'EUR',
+      sourceNativeAmount: candidate.source.nativeCashAmount,
+      sourceEurAmount: candidate.source.eurCashAmount ??
+        candidate.source.grossAmount,
       destinationOperationDate: candidate.destination.date,
       destinationOperationRowNumber: candidate.destination.rowNumber,
       destinationOperationKind: candidate.destination.kind,
       destinationOperationLabel: candidate.destination.operationLabel,
+      destinationIsin: candidate.destination.fundIsin,
+      destinationFundCurrency: candidate.destination.fundCurrency ?? 'EUR',
+      destinationNativeAmount: candidate.destination.nativeCashAmount,
+      destinationEurAmount: candidate.destination.eurCashAmount ??
+        candidate.destination.grossAmount,
       sourceGrossAmount: candidate.source.grossAmount,
       destinationGrossAmount: candidate.destination.grossAmount,
       amountDifference,
@@ -591,6 +702,31 @@ export function mapToActivities(input: {
       matchingMethod: 'global-one-to-one',
       confidence: candidate.confidence,
     };
+    const sourceCurrency = candidate.source.fundCurrency ?? 'EUR';
+    const destinationCurrency =
+      candidate.destination.fundCurrency ?? 'EUR';
+    if (sourceCurrency !== destinationCurrency) {
+      crossCurrencyConversionCandidates += 1;
+      blockedCrossCurrencyConversions += 1;
+      groups.push(
+        makeGroup(
+          groupId,
+          transfer.date,
+          'Cross-currency fund conversion',
+          `${candidate.source.fundName} → ${candidate.destination.fundName}`,
+          [],
+          {
+            amount: transfer.amount,
+            importable: false,
+            reviewReason:
+              `Wealthfolio requires conversion legs to use the same quote currency; ` +
+              `this transfer moves from ${sourceCurrency} to ${destinationCurrency}.`,
+            reviewDetails: conversionReviewDetails(transferMetadata),
+          },
+        ),
+      );
+      continue;
+    }
     const metadata = { transfer: transferMetadata };
     groups.push(
       makeGroup(
@@ -619,18 +755,15 @@ export function mapToActivities(input: {
           reviewReason:
             'Wealthfolio posts both conversion legs on the arrival date; this does not change the original broker execution dates.',
           reviewDetails: [
-            `Arrival / Wealthfolio date: ${transfer.date}`,
-            `Source operation: ${candidate.source.kind} (${candidate.source.operationLabel}), ${candidate.source.date}, row ${candidate.source.rowNumber}, ${candidate.source.quantity} units, ${candidate.source.grossAmount.toFixed(2)} EUR`,
-            `Destination operation: ${candidate.destination.kind} (${candidate.destination.operationLabel}), ${candidate.destination.date}, row ${candidate.destination.rowNumber}, ${candidate.destination.quantity} units, ${candidate.destination.grossAmount.toFixed(2)} EUR`,
+            ...conversionReviewDetails(transferMetadata),
             `Amount difference: ${amountDifference.toFixed(2)} EUR (expected valuation/settlement timing difference)`,
-            `Transfer row: ${transfer.rowNumber}; matching window: 7 days; confidence: ${candidate.confidence}; source candidates: ${candidate.sourceCandidateCount}`,
           ],
         },
       ),
     );
   }
 
-  const remainingOperations = operations.filter(
+  const remainingOperations = mappingOperations.filter(
     (operation) => !convertedOperationKeys.has(operation.key),
   );
   const operationCandidates = new Map<string, CashMovement[]>();
@@ -712,6 +845,10 @@ export function mapToActivities(input: {
             : isDraft
             ? 'The operation is unmatched or the fund currency is not explicit. Verify the activity and currency.'
             : undefined,
+          reviewDetails:
+            operation.sourceFormat === 'INTEGRATED_FUND_STATEMENT'
+              ? integratedTradeReviewDetails(operation)
+              : undefined,
         },
       ),
     );
@@ -795,7 +932,7 @@ export function mapToActivities(input: {
 
   const taxOperationCandidates = new Map<string, CashMovement[]>();
   const taxMovementCandidates = new Map<string, OperationRow[]>();
-  for (const operation of operations) {
+  for (const operation of mappingOperations) {
     if (operation.kind !== 'CASH_SELL' || operation.withholding <= 0) continue;
     const candidates = cashMovements.filter(
       (movement) =>
@@ -814,7 +951,7 @@ export function mapToActivities(input: {
     }
   }
 
-  for (const operation of operations) {
+  for (const operation of mappingOperations) {
     if (operation.kind !== 'CASH_SELL' || operation.withholding <= 0) continue;
     const candidates = taxOperationCandidates.get(operation.key) ?? [];
     const uniquelyMatched =
@@ -875,8 +1012,75 @@ export function mapToActivities(input: {
           (count, group) => count + group.activities.length,
           0,
         ),
+        isinBackedOperations: operations.filter(
+          (operation) =>
+            !!operation.fundIsin && isValidIsin(operation.fundIsin),
+        ).length,
+        missingIsinOperations:
+          (parserDiagnostics.operationsSourceFormat ??
+            'LEGACY_OPERATIONS') === 'INTEGRATED_FUND_STATEMENT'
+            ? operations.filter(
+                (operation) => !operation.fundIsin,
+              ).length
+            : 0,
+        crossCurrencyConversionCandidates,
+        blockedCrossCurrencyConversions,
+        periodCompatibility:
+          parserDiagnostics.periodCompatibility ?? 'UNKNOWN',
       },
     },
+  };
+}
+
+function conversionReviewDetails(metadata: TransferMetadata): string[] {
+  return [
+    `Arrival / Wealthfolio date: ${metadata.transferDate}`,
+    `Same quote currency: ${
+      metadata.sourceFundCurrency === metadata.destinationFundCurrency
+        ? `yes (${metadata.sourceFundCurrency})`
+        : `no (${metadata.sourceFundCurrency} → ${metadata.destinationFundCurrency})`
+    }`,
+    `Source operation: ${metadata.sourceOperationKind} (${metadata.sourceOperationLabel}), ${metadata.sourceOperationDate}, ISIN ${metadata.sourceIsin ?? 'not reported'}, ${metadata.sourceFundCurrency}, native ${metadata.sourceNativeAmount?.toFixed(2) ?? 'not reported'}, EUR ${metadata.sourceEurAmount.toFixed(2)}`,
+    `Destination operation: ${metadata.destinationOperationKind} (${metadata.destinationOperationLabel}), ${metadata.destinationOperationDate}, ISIN ${metadata.destinationIsin ?? 'not reported'}, ${metadata.destinationFundCurrency}, native ${metadata.destinationNativeAmount?.toFixed(2) ?? 'not reported'}, EUR ${metadata.destinationEurAmount.toFixed(2)}`,
+    `Operation format: ${metadata.operationFormat}; transfer row ${metadata.transferRowNumber}; matching window: 7 days; confidence: ${metadata.confidence}; source candidates: ${metadata.sourceCandidateCount}`,
+  ];
+}
+
+function integratedTradeReviewDetails(operation: OperationRow): string[] {
+  const details = [
+    `Reported NAV: ${operation.reportUnitPrice} ${operation.fundCurrency}`,
+    `Native amount: ${operation.nativeCashAmount} ${operation.fundCurrency}`,
+    `EUR amount: ${operation.eurCashAmount} EUR`,
+    `Source: ${operation.sourceFormat}, row ${operation.sourceRowNumber ?? operation.rowNumber}, concept "${operation.operationLabel}"`,
+  ];
+  if (operation.fundCurrency !== 'EUR') {
+    details.push(
+      `Implied FX: ${operation.fxRate} EUR per ${operation.fundCurrency}`,
+    );
+  }
+  return details;
+}
+
+function emptyMapperDiagnostics(
+  periodCompatibility: ParserDiagnostics['periodCompatibility'],
+  reviewGroups: number,
+): MappingDiagnostics['mapper'] {
+  return {
+    conversionMatches: 0,
+    conversionActivities: 0,
+    unmatchedTransferOperations: 0,
+    matchedCashTrades: 0,
+    unmatchedCashTrades: 0,
+    unmatchedCashMovements: 0,
+    readyGroups: 0,
+    draftGroups: 0,
+    reviewGroups,
+    activities: 0,
+    isinBackedOperations: 0,
+    missingIsinOperations: 0,
+    crossCurrencyConversionCandidates: 0,
+    blockedCrossCurrencyConversions: 0,
+    periodCompatibility,
   };
 }
 
