@@ -1,0 +1,157 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  applyFundDecision,
+  decisionIsValid,
+  fundNames,
+  groupHasResolvedFunds,
+  isValidIsin,
+  sharedDecisionNames,
+} from '../src/fund-resolution';
+import { FUNDFACTS_SECRET, parseFundFactsResults, searchFundFacts } from '../src/fund-search';
+import { selectValidatedActivities } from '../src/import-selection';
+import type { ActivityDraft, ReviewGroup } from '../src/parser/types';
+
+const source: ActivityDraft = {
+  activityType: 'ADJUSTMENT',
+  subtype: 'CONVERSION_OUT',
+  symbol: 'R4-SOURCE',
+  symbolName: 'EXAMPLE FUND "A" (EUR)',
+  sourceRecordId: 'source',
+  sourceGroupId: 'conversion',
+  date: '2026-03-03',
+  currency: 'EUR',
+  quoteCcy: 'EUR',
+  quoteMode: 'MANUAL',
+  instrumentType: 'EQUITY',
+  fee: 0,
+  tax: 0,
+  isValid: true,
+  isDraft: false,
+};
+const destination: ActivityDraft = {
+  ...source,
+  subtype: 'CONVERSION_IN',
+  symbol: 'R4-DESTINATION',
+  symbolName: 'EXAMPLE FUND "B" (EUR)',
+  sourceRecordId: 'destination',
+};
+const conversion: ReviewGroup = {
+  id: 'conversion',
+  date: '2026-03-03',
+  category: 'Fund conversion',
+  summary: 'Example',
+  activities: [source, destination],
+  isDraft: false,
+  importable: true,
+};
+
+describe('fund identity decisions', () => {
+  it('keeps distinct share classes and exact labels instead of merging lookalikes', () => {
+    expect(fundNames([
+      { fundName: 'Example "A" (EUR)' },
+      { fundName: 'Example "B" (EUR)' },
+      { fundName: 'Example "A" (EUR)' },
+      { fundName: 'Example "A" (USD)' },
+    ])).toEqual(['Example "A" (EUR)', 'Example "A" (USD)', 'Example "B" (EUR)']);
+  });
+
+  it('validates ISIN syntax and check digit without claiming fund identity', () => {
+    expect(isValidIsin(' ie00b4l5y983 ')).toBe(true);
+    expect(isValidIsin('IE00B4L5Y984')).toBe(false);
+    expect(isValidIsin('123456789012')).toBe(false);
+    expect(decisionIsValid({ kind: 'symbol', symbol: '  ' })).toBe(false);
+    expect(decisionIsValid({ kind: 'asset', assetId: ' ', symbol: 'EX' })).toBe(false);
+  });
+
+  it('blocks both conversion legs until resolved and leaves cash activities independent', () => {
+    const decisions = {
+      [source.symbolName!]: { kind: 'isin' as const, isin: 'ie00b4l5y983' },
+    };
+    expect(groupHasResolvedFunds(conversion, decisions)).toBe(false);
+    expect(() => applyFundDecision(destination, decisions)).toThrow('Resolve the fund');
+    expect(groupHasResolvedFunds({
+      ...conversion,
+      activities: [{ ...source, activityType: 'DEPOSIT', symbolName: undefined }],
+    }, {})).toBe(true);
+  });
+
+  it('uses the ISIN as a manual symbol and an existing asset by opaque ID', () => {
+    const decisions = {
+      [source.symbolName!]: { kind: 'isin' as const, isin: 'ie00b4l5y983' },
+      [destination.symbolName!]: { kind: 'asset' as const, assetId: 'opaque-asset-id', symbol: 'EX' },
+    };
+    expect(groupHasResolvedFunds(conversion, decisions)).toBe(true);
+    const out = applyFundDecision(source, decisions);
+    const incoming = applyFundDecision(destination, decisions);
+    expect(out).toMatchObject({
+      symbol: 'IE00B4L5Y983', quoteMode: 'MANUAL', instrumentType: 'EQUITY',
+      symbolName: source.symbolName, sourceRecordId: 'source',
+    });
+    expect(out.assetId).toBeUndefined();
+    expect(incoming).toMatchObject({ symbol: '', assetId: 'opaque-asset-id', sourceRecordId: 'destination' });
+    expect(incoming.quoteMode).toBeUndefined();
+    expect(selectValidatedActivities([
+      { ...out, accountId: 'account' },
+      { ...incoming, accountId: 'account' },
+    ])).toHaveLength(2);
+  });
+
+  it('applies custom symbols to every activity while retaining different fund identities', () => {
+    const decisions = { [source.symbolName!]: { kind: 'symbol' as const, symbol: ' MY-FUND ' } };
+    const activities = [source, { ...source, sourceRecordId: 'another' }]
+      .map((activity) => applyFundDecision(activity, decisions));
+    expect(activities.map((activity) => activity.symbol)).toEqual(['MY-FUND', 'MY-FUND']);
+    expect(activities.map((activity) => activity.sourceRecordId)).toEqual(['source', 'another']);
+  });
+
+  it('warns when distinct broker labels were assigned the same identity', () => {
+    const decisions = {
+      first: { kind: 'isin' as const, isin: 'IE00B4L5Y983' },
+      second: { kind: 'symbol' as const, symbol: 'ie00b4l5y983' },
+      third: { kind: 'asset' as const, assetId: 'other', symbol: 'x' },
+    };
+    expect(sharedDecisionNames('first', decisions)).toEqual(['second']);
+    expect(sharedDecisionNames('third', decisions)).toEqual([]);
+  });
+});
+
+describe('FundFacts search', () => {
+  const response = JSON.stringify({ results: [
+    { isin: 'IE00B4L5Y983', name: 'Example Fund Class A', currency: 'EUR', shareClass: 'A', income: 'Accumulating' },
+    { isin: 'IE00B3RBWM25', name: 'Example Fund Class B', currency: 'USD', shareClass: 'Class B', income: 'Distributing' },
+    { isin: 'IE00B4L5Y984', name: 'Invalid ISIN' },
+  ] });
+
+  it('ranks matching class/currency first but returns alternatives for confirmation', () => {
+    const candidates = parseFundFactsResults(response, 'Example Fund "A" (EUR) ACC');
+    expect(candidates.map((candidate) => candidate.isin)).toEqual(['IE00B4L5Y983', 'IE00B3RBWM25']);
+    expect(candidates[0]?.reasons).toContain('Share class A matches');
+    expect(candidates[1]?.reasons).toContain('Currency differs: USD');
+    expect(candidates[1]?.reasons).toContain('Share class differs: Class B');
+    expect(candidates[1]?.reasons).toContain('Distribution policy differs: Distributing');
+  });
+
+  it('rejects unexpected provider response shapes', () => {
+    expect(() => parseFundFactsResults('not json', 'fund')).toThrow('invalid JSON');
+    expect(() => parseFundFactsResults('{"items":[]}', 'fund')).toThrow('unexpected response');
+  });
+
+  it('sends only the encoded search text with brokered secret authorization', async () => {
+    const request = vi.fn().mockResolvedValue({ status: 200, body: response, headers: {} });
+    const candidates = await searchFundFacts({ request }, ' Example & Fund ');
+    expect(candidates).toHaveLength(2);
+    expect(request).toHaveBeenCalledWith({
+      url: 'https://fundfactsapi.com/api/v1/search?q=Example+%26+Fund&limit=20',
+      method: 'GET',
+      auth: { type: 'bearer', secretKey: FUNDFACTS_SECRET },
+      timeoutSecs: 15,
+    });
+  });
+
+  it('surfaces provider and empty-query failures', async () => {
+    const request = vi.fn().mockResolvedValue({ status: 429, body: '', headers: {} });
+    await expect(searchFundFacts({ request }, 'Fund')).rejects.toThrow('HTTP 429');
+    await expect(searchFundFacts({ request }, ' ')).rejects.toThrow('Enter a fund name');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});

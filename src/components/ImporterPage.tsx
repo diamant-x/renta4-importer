@@ -32,16 +32,24 @@ import { mapToActivities } from '../parser/mapper';
 import { parseRenta4Workbooks } from '../parser/workbooks';
 import type { MappingResult, ReviewGroup } from '../parser/types';
 import {
+  applyFundDecision,
+  decisionLabel,
+  fundNames,
+  groupHasResolvedFunds,
+} from '../fund-resolution';
+import type { FundDecision, FundDecisions } from '../fund-resolution';
+import {
   mergeValidatedActivity,
   selectValidatedActivities,
 } from '../import-selection';
+import { FundResolution } from './FundResolution';
 import styles from './importer.css?inline';
 
 interface ImporterPageProps {
   ctx: AddonContext;
 }
 
-type Stage = 'idle' | 'review' | 'importing' | 'done';
+type Stage = 'idle' | 'funds' | 'review' | 'importing' | 'done';
 
 function isExcelFile(file: File): boolean {
   return /\.(xls|xlsx)$/i.test(file.name);
@@ -149,6 +157,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   const [operationsFile, setOperationsFile] = useState<File | null>(null);
   const [statementFile, setStatementFile] = useState<File | null>(null);
   const [mapping, setMapping] = useState<MappingResult | null>(null);
+  const [funds, setFunds] = useState<string[]>([]);
+  const [fundDecisions, setFundDecisions] = useState<FundDecisions>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [validated, setValidated] = useState<ActivityImport[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -160,6 +170,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     imported: 0,
     skipped: 0,
     duplicates: 0,
+    assetsCreated: 0,
   });
 
   useEffect(() => {
@@ -183,8 +194,10 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   }, [ctx]);
 
   const selectedGroups = useMemo(
-    () => mapping?.groups.filter((group) => selected.has(group.id)) ?? [],
-    [mapping, selected],
+    () => mapping?.groups.filter((group) =>
+      group.importable && selected.has(group.id) && groupHasResolvedFunds(group, fundDecisions),
+    ) ?? [],
+    [mapping, selected, fundDecisions],
   );
   const selectedActivityCount = selectedGroups.reduce(
     (count, group) => count + group.activities.length,
@@ -195,20 +208,13 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   const invalidCount =
     validated?.filter((row) => !row.isValid && !row.duplicateOfId && row.duplicateOfLineNumber == null).length ?? 0;
 
-  const updateSymbol = (fundName: string, symbol: string) => {
-    setMapping((current) =>
-      current
-        ? {
-            ...current,
-            groups: current.groups.map((group) => ({
-              ...group,
-              activities: group.activities.map((activity) =>
-                activity.symbolName === fundName ? { ...activity, symbol } : activity,
-              ),
-            })),
-          }
-        : current,
-    );
+  const updateFundDecision = (fundName: string, decision?: FundDecision) => {
+    setFundDecisions((current) => {
+      const next = { ...current };
+      if (decision) next[fundName] = decision;
+      else delete next[fundName];
+      return next;
+    });
     setValidated(null);
     setResultMessage(null);
   };
@@ -222,6 +228,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     else setStatementFile(file);
     setError(null);
     setMapping(null);
+    setFunds([]);
+    setFundDecisions({});
     setValidated(null);
     setSelected(new Set());
     setResultMessage(null);
@@ -241,6 +249,11 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
       setError('Select both Renta 4 workbooks to continue.');
       return;
     }
+    if (mapping) {
+      setError(null);
+      setStage('funds');
+      return;
+    }
     setBusy(true);
     setError(null);
     setResultMessage(null);
@@ -251,13 +264,15 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
       );
       const next = mapToActivities(parsed);
       setMapping(next);
+      setFunds(fundNames(parsed.operations));
+      setFundDecisions({});
       setSelected(
         new Set(
           next.groups.filter((group) => group.importable && !group.isDraft).map((group) => group.id),
         ),
       );
       setValidated(null);
-      setStage('review');
+      setStage('funds');
     } catch (parseError) {
       setError(
         parseError instanceof Error
@@ -286,7 +301,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
         group.activities.map(
           (activity) =>
             ({
-              ...activity,
+              ...applyFundDecision(activity, fundDecisions),
               accountId,
               sourceGroupId: activity.sourceGroupId
                 ? `${accountId}:${activity.sourceGroupId}`
@@ -343,6 +358,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
           imported: result.summary.imported,
           skipped: result.summary.skipped,
           duplicates: result.summary.duplicates,
+          assetsCreated: result.summary.assetsCreated,
         });
         setResultMessage(
           `Imported ${result.summary.imported}; skipped ${result.summary.skipped}; duplicates ${result.summary.duplicates}.`,
@@ -373,7 +389,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     setSelected(
       new Set(
         mapping?.groups
-          .filter((group) => group.importable && !group.isDraft)
+          .filter((group) => group.importable && !group.isDraft && groupHasResolvedFunds(group, fundDecisions))
           .map((group) => group.id) ?? [],
       ),
     );
@@ -385,6 +401,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     setOperationsFile(null);
     setStatementFile(null);
     setMapping(null);
+    setFunds([]);
+    setFundDecisions({});
     setSelected(new Set());
     setValidated(null);
     setError(null);
@@ -484,6 +502,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                   <ol className="r4-steps">
                     {[
                       ['Upload', 'Select both Renta 4 workbook exports.'],
+                      ['Identify funds', 'Confirm ISINs or choose existing or custom assets.'],
                       ['Review', 'Check activities and choose the destination account.'],
                       ['Validate', 'Wealthfolio checks symbols, duplicates, and conversions.'],
                       ['Import', 'Approved activities are created in Wealthfolio.'],
@@ -504,8 +523,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                 <Icons.Info className="h-4 w-4" />
                 <AlertTitle>Privacy</AlertTitle>
                 <AlertDescription>
-                  Workbooks are parsed locally in this addon. Personal account details
-                  and report rows are not logged or sent to an external service.
+                  Workbooks are parsed locally. If you request a fund search, its search
+                  text may be sent to a market-data provider; workbook rows are not sent.
                 </AlertDescription>
               </Alert>
               <DiagnosticsPanel />
@@ -514,11 +533,34 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
         </>
       )}
 
-      {stage !== 'idle' && stage !== 'done' && mapping && (
+      {stage === 'funds' && mapping && (
+        <>
+          <PageHeader heading="Identify funds" text={`${funds.length} distinct fund names found`} dragRegion={false} />
+          <PageContent>
+            <FundResolution
+              ctx={ctx}
+              names={funds}
+              initialSymbols={Object.fromEntries(mapping.groups.flatMap((group) =>
+                group.activities.flatMap((activity) =>
+                  activity.symbolName && activity.symbol
+                    ? [[activity.symbolName, activity.symbol]]
+                    : [],
+                ),
+              ))}
+              decisions={fundDecisions}
+              onDecision={updateFundDecision}
+              onBack={() => setStage('idle')}
+              onContinue={() => { setError(null); setStage('review'); }}
+            />
+          </PageContent>
+        </>
+      )}
+
+      {(stage === 'review' || stage === 'importing') && mapping && (
         <>
           <PageHeader
             heading={stage === 'importing' ? 'Importing activities' : 'Review activities'}
-            text={`${mapping.groups.length} rows found · ${selected.size} groups selected · ${selectedActivityCount} activities`}
+            text={`${mapping.groups.length} rows found · ${selectedGroups.length} groups selected · ${selectedActivityCount} activities`}
             dragRegion={false}
           />
           <PageContent>
@@ -539,9 +581,14 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                       Confirm the destination account and selected activities.
                     </CardDescription>
                   </div>
-                  <Button variant="secondary" onClick={selectAllImportable} disabled={busy}>
-                    Select ready
-                  </Button>
+                  <div className="r4-fund-controls">
+                    <Button variant="secondary" onClick={() => { setValidated(null); setStage('funds'); }} disabled={busy}>
+                      Identify funds
+                    </Button>
+                    <Button variant="secondary" onClick={selectAllImportable} disabled={busy}>
+                      Select ready
+                    </Button>
+                  </div>
                 </div>
               </CardHeader>
               <CardContent>
@@ -580,6 +627,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
               </TableHeader>
               <TableBody>
                 {mapping.groups.map((group) => {
+                  const fundsResolved = groupHasResolvedFunds(group, fundDecisions);
                   const validationRows =
                     validated?.filter((row) =>
                       group.activities.some(
@@ -608,8 +656,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                         <input
                           aria-label={`Include ${group.category} ${group.summary}`}
                           type="checkbox"
-                          checked={selected.has(group.id)}
-                          disabled={!group.importable || busy}
+                          checked={selected.has(group.id) && fundsResolved}
+                          disabled={!group.importable || !fundsResolved || busy}
                           onChange={(event) =>
                             toggleGroup(group, event.currentTarget.checked)
                           }
@@ -633,18 +681,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                                 <span>
                                   {activity.symbolName ?? activity.activityType}
                                 </span>
-                                {activity.symbolName ? (
-                                  <input
-                                    aria-label={`Asset symbol for ${activity.symbolName ?? activity.activityType}`}
-                                    value={activity.symbol}
-                                    disabled={busy}
-                                    onChange={(event) => {
-                                      updateSymbol(activity.symbolName!, event.currentTarget.value);
-                                    }}
-                                  />
-                                ) : (
-                                  '—'
-                                )}
+                                {activity.symbolName ? decisionLabel(fundDecisions[activity.symbolName]) : '—'}
                               </label>
                             ))}
                           </div>
@@ -674,6 +711,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                       <TableCell>
                         {!group.importable ? (
                           <Badge variant="secondary">Review only</Badge>
+                        ) : !fundsResolved ? (
+                          <Badge variant="warning-subtle">Identify fund</Badge>
                         ) : duplicate ? (
                           <Badge variant="warning-subtle">Duplicate</Badge>
                         ) : invalid ? (
@@ -702,7 +741,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             activities for correction. Unmatched transfer operations and
             statement-only fund movements remain review-only. Fund conversions
             are posted on the arrival date with the original execution dates
-            retained as metadata.
+            retained as metadata. Identify every fund in a group before selecting it.
           </p>
           {validated && (
             <p className="r4-hint" role="status">
@@ -750,6 +789,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                     <div><span>Imported</span><strong className="r4-stat-success">{importCounts.imported}</strong></div>
                     <div><span>Skipped</span><strong>{importCounts.skipped}</strong></div>
                     <div><span>Duplicates</span><strong>{importCounts.duplicates}</strong></div>
+                    <div><span>Assets created</span><strong>{importCounts.assetsCreated}</strong></div>
                   </div>
                   {resultMessage && (
                     <Alert variant="success" role="status" className="mb-4">
