@@ -24,16 +24,19 @@ Other sheets contain totals, holdings or transfers still in flight and are not t
 - Multiple cash operations and statement movements are matched globally one-to-one by exact normalized fund, operation/category, exact amount, and nearest date within three days. Stable row/source IDs resolve exact ties. Matches in the two October duplicate-date patterns are therefore assigned rather than left as ambiguous.
 - Custody fees and associated VAT are separate `FEE` rows; cash withholding is a `TAX` row. Operation commissions are attached as the trade fee and not added again. Withholding without a corresponding cash row is review-only.
 - Unrecognized dated cash movements and incomplete fund transfers are shown for review but cannot be imported as activities.
-- Generated Renta 4 asset symbols are deterministic from the fund name and editable during review. Editing a fund symbol updates all rows for that fund in the current upload. Map these to your existing Wealthfolio assets where appropriate; otherwise they create separate manual-price assets. No ISIN is inferred.
+- Fund identification requires an explicit choice for each broker label: a confirmed ISIN, an existing Wealthfolio asset, or a custom symbol. A confirmed ISIN is used as the symbol for a manual-price asset; it is **not** a Wealthfolio asset ID and does not guarantee automatic price updates or matching to an existing asset. Select an existing asset explicitly to avoid creating a separate one.
+- Candidate name search uses [FundFacts](https://fundfactsapi.com/docs/endpoints) with your own API key. Its search is limited to funds already loaded by the provider, so some funds may not be found. Results are suggestions, not verified matches: check the exact share class, currency, accumulation/distribution policy, and ISIN against your broker or the fund manager. A valid ISIN check digit does not confirm the fund identity.
+- Existing or custom `R4-*` symbols remain available as a fallback. Only activities whose fund identities are resolved can be selected; unresolved conversions block both legs, while independent cash activities remain selectable. Assets are created or reused during the final approved import, not when selecting an ISIN.
 - The addon asks Wealthfolio to check for duplicates before import and omits detected duplicates. Its occurrence-qualified source IDs are generated from reported rows, not broker-issued transaction IDs. Changes or corrections to source values may look like new transactions; always review overlapping reports.
 
 ## Use
 
 1. Install the addon ZIP from Wealthfolio **Settings → Addons → Install from file**.
 2. Open **Renta 4 Importer** from the sidebar.
-3. Select both workbooks. They are read in the browser; this addon does not log or upload workbook contents.
-4. Review the parsed rows, set a destination account, and correct generated fund symbols if needed.
-5. Select **Check selected** to validate and surface duplicates, then choose **Import selected**.
+3. Select both workbooks. They are read locally; this addon does not upload workbook contents.
+4. On **Identify funds**, optionally save your own FundFacts API key in the system keyring and search each fund. Search text can reveal your holdings and is sent only when you choose to search. Wealthfolio's existing-asset search may also send the text to its configured market-data provider. No workbook rows, account details, amounts, or dates are sent by this addon.
+5. Confirm a candidate ISIN, enter an ISIN manually, select an existing Wealthfolio asset, or choose a custom manual-price symbol for each fund. The generated `R4-*` symbol can be used as the custom fallback. The unofficial Morningstar endpoint is not used because authorization for automated use has not been established.
+6. Review the parsed rows and destination account. Select **Check selected** to validate and surface duplicates, then choose **Import selected**.
 
 Complete cash operations that remain unmatched are initially deselected and can be explicitly selected for import as DRAFT for later review; Wealthfolio's import API does not expose a separate `needsReview` flag. Drafts must not be treated as confirmed trades. Unmatched transfer rows and rows without the units or price information needed for a valid trade cannot be imported as trades.
 
