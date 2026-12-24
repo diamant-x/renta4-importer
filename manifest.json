@@ -8,9 +8,6 @@
   "sdkVersion": "3.13.1",
   "minWealthfolioVersion": "3.13.1",
   "keywords": ["renta4", "funds", "activity-import"],
-  "network": {
-    "allowedHosts": ["fundfactsapi.com"]
-  },
   "permissions": [
     {
       "category": "accounts",
@@ -19,23 +16,18 @@
     },
     {
       "category": "activities",
-      "functions": ["checkImport", "import"],
-      "purpose": "Preview duplicates and import the activities you approve."
+      "functions": [
+        "checkImport",
+        "import",
+        "getImportMapping",
+        "saveImportMapping"
+      ],
+      "purpose": "Remember fund mappings per account, preview duplicates, and import approved activities."
     },
     {
       "category": "market-data",
       "functions": ["searchTicker"],
-      "purpose": "Find existing Wealthfolio assets for a fund you choose."
-    },
-    {
-      "category": "network",
-      "functions": ["request"],
-      "purpose": "Search FundFacts for fund names and ISIN candidates when requested."
-    },
-    {
-      "category": "secrets",
-      "functions": ["get", "set", "delete"],
-      "purpose": "Store and use your FundFacts API key in the system keyring."
+      "purpose": "Resolve source ISINs with Wealthfolio's configured market-data provider."
     }
   ],
   "contributes": {

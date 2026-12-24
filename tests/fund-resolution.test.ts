@@ -1,13 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   applyFundDecision,
   decisionIsValid,
+  fundDecisionForSearchResult,
   fundNames,
+  fundSearchCandidates,
   groupHasResolvedFunds,
   isValidIsin,
+  mergeFundSymbolMappings,
+  savedFundDecisionForSearchResults,
   sharedDecisionNames,
+  uniqueCurrencyFundSearchResult,
 } from '../src/fund-resolution';
-import { FUNDFACTS_SECRET, parseFundFactsResults, searchFundFacts } from '../src/fund-search';
 import { selectValidatedActivities } from '../src/import-selection';
 import {
   fundAliasSimilarity,
@@ -15,6 +19,7 @@ import {
   uniqueFundIdentities,
 } from '../src/fund-identity';
 import type { ActivityDraft, OperationRow, ReviewGroup } from '../src/parser/types';
+import type { SymbolSearchResult } from '@wealthfolio/addon-sdk';
 
 const source: ActivityDraft = {
   activityType: 'ADJUSTMENT',
@@ -255,45 +260,146 @@ describe('fund identity decisions', () => {
     });
     expect(existing.quoteMode).toBeUndefined();
   });
-});
 
-describe('FundFacts search', () => {
-  const response = JSON.stringify({ results: [
-    { isin: 'IE00B4L5Y983', name: 'Example Fund Class A', currency: 'EUR', shareClass: 'A', income: 'Accumulating' },
-    { isin: 'IE00B3RBWM25', name: 'Example Fund Class B', currency: 'USD', shareClass: 'Class B', income: 'Distributing' },
-    { isin: 'IE00B4L5Y984', name: 'Invalid ISIN' },
-  ] });
-
-  it('ranks matching class/currency first but returns alternatives for confirmation', () => {
-    const candidates = parseFundFactsResults(response, 'Example Fund "A" (EUR) ACC');
-    expect(candidates.map((candidate) => candidate.isin)).toEqual(['IE00B4L5Y983', 'IE00B3RBWM25']);
-    expect(candidates[0]?.reasons).toContain('Share class A matches');
-    expect(candidates[1]?.reasons).toContain('Currency differs: USD');
-    expect(candidates[1]?.reasons).toContain('Share class differs: Class B');
-    expect(candidates[1]?.reasons).toContain('Distribution policy differs: Distributing');
-  });
-
-  it('rejects unexpected provider response shapes', () => {
-    expect(() => parseFundFactsResults('not json', 'fund')).toThrow('invalid JSON');
-    expect(() => parseFundFactsResults('{"items":[]}', 'fund')).toThrow('unexpected response');
-  });
-
-  it('sends only the encoded search text with brokered secret authorization', async () => {
-    const request = vi.fn().mockResolvedValue({ status: 200, body: response, headers: {} });
-    const candidates = await searchFundFacts({ request }, ' Example & Fund ');
-    expect(candidates).toHaveLength(2);
-    expect(request).toHaveBeenCalledWith({
-      url: 'https://fundfactsapi.com/api/v1/search?q=Example+%26+Fund&limit=20',
-      method: 'GET',
-      auth: { type: 'bearer', secretKey: FUNDFACTS_SECRET },
-      timeoutSecs: 15,
+  it('preserves Wealthfolio provider metadata for a selected market result', () => {
+    const result = {
+      ...searchResult('FUND-X', 'EUR'),
+      canonicalSymbol: 'FUND-X',
+      canonicalExchangeMic: 'XLON',
+      providerId: 'yahoo',
+      providerSymbol: 'FUND-X.L',
+    };
+    const decision = fundDecisionForSearchResult(result);
+    expect(decision).toMatchObject({
+      kind: 'market',
+      symbol: 'FUND-X',
+      exchangeMic: 'XLON',
+      providerId: 'yahoo',
+      providerSymbol: 'FUND-X.L',
+    });
+    expect(applyFundDecision(source, {
+      [source.symbolName!]: decision,
+    })).toMatchObject({
+      symbol: 'FUND-X',
+      quoteMode: 'MARKET',
+      exchangeMic: 'XLON',
+      providerId: 'yahoo',
+      providerSymbol: 'FUND-X.L',
     });
   });
 
-  it('surfaces provider and empty-query failures', async () => {
-    const request = vi.fn().mockResolvedValue({ status: 429, body: '', headers: {} });
-    await expect(searchFundFacts({ request }, 'Fund')).rejects.toThrow('HTTP 429');
-    await expect(searchFundFacts({ request }, ' ')).rejects.toThrow('Enter a fund name');
-    expect(request).toHaveBeenCalledTimes(1);
+  it('prefers same-currency Wealthfolio results and ignores an unchanged ISIN result', () => {
+    const results = [
+      searchResult('FUND-USD', 'USD', 99),
+      searchResult('IE00B4L5Y983', 'EUR', 100),
+      searchResult('FUND-EUR', 'EUR', 80),
+    ];
+    expect(fundSearchCandidates(results, 'IE00B4L5Y983', 'EUR').map(
+      (result) => result.symbol,
+    )).toEqual(['FUND-EUR', 'FUND-USD']);
+    expect(uniqueCurrencyFundSearchResult(
+      results,
+      'IE00B4L5Y983',
+      'EUR',
+    )?.symbol).toBe('FUND-EUR');
+    expect(uniqueCurrencyFundSearchResult(
+      [
+        searchResult('FUND-A', 'EUR'),
+        searchResult('FUND-B', 'EUR'),
+      ],
+      'IE00B4L5Y983',
+      'EUR',
+    )).toBeUndefined();
+  });
+
+  it('uses an existing Wealthfolio asset by opaque ID', () => {
+    const result = {
+      ...searchResult('FUND-EUR', 'EUR'),
+      isExisting: true,
+      existingAssetId: 'wealthfolio-asset',
+    };
+    expect(fundDecisionForSearchResult(result)).toEqual({
+      kind: 'asset',
+      assetId: 'wealthfolio-asset',
+      symbol: 'FUND-EUR',
+    });
+  });
+
+  it('merges only current source ISIN mappings and preserves unrelated accounts mapping data', () => {
+    const identities = [
+      {
+        key: 'mapped',
+        fundName: 'Mapped Fund',
+        fundIsin: 'IE00B4L5Y983',
+        fundCurrency: 'EUR',
+        sourceFormat: 'INTEGRATED_FUND_STATEMENT' as const,
+      },
+      {
+        key: 'fallback',
+        fundName: 'Custom Fund',
+        fundIsin: 'IE00B3RBWM25',
+        fundCurrency: 'EUR',
+        sourceFormat: 'INTEGRATED_FUND_STATEMENT' as const,
+      },
+    ];
+    expect(mergeFundSymbolMappings(
+      {
+        IE00B4L5Y983: 'OLD',
+        IE00B3RBWM25: 'STALE',
+        OTHER: 'KEEP',
+      },
+      identities,
+      {
+        mapped: { kind: 'market', symbol: 'FUND-EUR' },
+        fallback: { kind: 'isin', isin: 'IE00B3RBWM25' },
+      },
+    )).toEqual({
+      IE00B4L5Y983: 'FUND-EUR',
+      OTHER: 'KEEP',
+    });
+  });
+
+  it('recovers a saved existing-asset mapping when Wealthfolio resolves its symbol uniquely', () => {
+    const existing = {
+      ...searchResult('FUND-EUR', 'EUR'),
+      isExisting: true,
+      existingAssetId: 'existing-fund',
+    };
+    expect(savedFundDecisionForSearchResults(
+      [existing, searchResult('FUND-EUR', 'USD')],
+      'FUND-EUR',
+      'EUR',
+    )).toEqual({
+      kind: 'asset',
+      assetId: 'existing-fund',
+      symbol: 'FUND-EUR',
+    });
+    expect(savedFundDecisionForSearchResults(
+      [searchResult('FUND-EUR', 'EUR'), searchResult('FUND-EUR', 'USD')],
+      'FUND-EUR',
+      'EUR',
+    )).toEqual(expect.objectContaining({
+      kind: 'market',
+      symbol: 'FUND-EUR',
+      quoteCcy: 'EUR',
+    }));
   });
 });
+
+function searchResult(
+  symbol: string,
+  currency: string,
+  score = 1,
+): SymbolSearchResult {
+  return {
+    exchange: 'Exchange',
+    currency,
+    shortName: symbol,
+    quoteType: 'MUTUALFUND',
+    symbol,
+    index: '',
+    score,
+    typeDisplay: 'Fund',
+    longName: `${symbol} Fund`,
+  };
+}
