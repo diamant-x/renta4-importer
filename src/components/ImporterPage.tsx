@@ -676,7 +676,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                   <ol className="r4-steps">
                     {[
                       ['Upload', 'Select both Renta 4 workbook exports.'],
-                      ['Identify funds', 'Confirm ISINs or choose existing or custom assets.'],
+                      ['Map funds', 'Find each source ISIN in Wealthfolio and confirm ambiguous matches.'],
                       ['Review', 'Check activities and choose the destination account.'],
                       ['Validate', 'Wealthfolio checks symbols, duplicates, and conversions.'],
                       ['Import', 'Approved activities are created in Wealthfolio.'],
@@ -697,8 +697,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                 <Icons.Info className="h-4 w-4" />
                 <AlertTitle>Privacy</AlertTitle>
                 <AlertDescription>
-                  Workbooks are parsed locally. If you request a fund search, its search
-                  text may be sent to a market-data provider; workbook rows are not sent.
+                  Workbooks are parsed locally. Fund mapping sends only the ISIN or
+                  search text you request to Wealthfolio's configured market-data provider.
                 </AlertDescription>
               </Alert>
               <DiagnosticsPanel />
@@ -709,7 +709,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
 
       {stage === 'funds' && mapping && (
         <>
-          <PageHeader heading="Identify funds" text={`${funds.length} distinct fund identities found`} dragRegion={false} />
+          <PageHeader heading="Map funds" text="Match Renta 4 fund ISINs to Wealthfolio assets" dragRegion={false} />
           <PageContent>
             {mapping.diagnostics.parser.periodCompatibility === 'DISJOINT' && (
               <Alert variant="error" className="mb-4">
@@ -726,6 +726,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             <FundResolution
               ctx={ctx}
               identities={funds}
+              accounts={accounts}
+              accountId={accountId}
               initialSymbols={Object.fromEntries(mapping.groups.flatMap((group) =>
                 group.activities.flatMap((activity) =>
                   fundActivityKey(activity) && activity.symbolName && activity.symbol
@@ -734,6 +736,10 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                 ),
               ))}
               decisions={fundDecisions}
+              onAccountChange={(nextAccountId) => {
+                setAccountId(nextAccountId);
+                setValidated(null);
+              }}
               onDecision={updateFundDecision}
               onBack={() => setStage('idle')}
               onContinue={() => { setError(null); setStage('review'); }}
@@ -780,7 +786,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                   </div>
                   <div className="r4-fund-controls">
                     <Button variant="secondary" onClick={() => { setValidated(null); setStage('funds'); }} disabled={busy}>
-                      Identify funds
+                      Map funds
                     </Button>
                     <Button variant="secondary" onClick={selectAllImportable} disabled={busy}>
                       Select ready
