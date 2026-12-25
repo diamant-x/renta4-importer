@@ -676,7 +676,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                   <ol className="r4-steps">
                     {[
                       ['Upload', 'Select both Renta 4 workbook exports.'],
-                      ['Map funds', 'Find each source ISIN in Wealthfolio and confirm ambiguous matches.'],
+                      ['Map funds', 'Correct fund ISINs and reuse exact existing Wealthfolio assets.'],
                       ['Review', 'Check activities and choose the destination account.'],
                       ['Validate', 'Wealthfolio checks symbols, duplicates, and conversions.'],
                       ['Import', 'Approved activities are created in Wealthfolio.'],
@@ -697,8 +697,8 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                 <Icons.Info className="h-4 w-4" />
                 <AlertTitle>Privacy</AlertTitle>
                 <AlertDescription>
-                  Workbooks are parsed locally. Fund mapping sends only the ISIN or
-                  search text you request to Wealthfolio's configured market-data provider.
+                  Workbooks are parsed locally. Fund mapping sends only the final
+                  ISIN to Wealthfolio for exact existing-asset lookup.
                 </AlertDescription>
               </Alert>
               <DiagnosticsPanel />
@@ -728,13 +728,6 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
               identities={funds}
               accounts={accounts}
               accountId={accountId}
-              initialSymbols={Object.fromEntries(mapping.groups.flatMap((group) =>
-                group.activities.flatMap((activity) =>
-                  fundActivityKey(activity) && activity.symbolName && activity.symbol
-                    ? [[fundActivityKey(activity)!, activity.symbol]]
-                    : [],
-                ),
-              ))}
               decisions={fundDecisions}
               onAccountChange={(nextAccountId) => {
                 setAccountId(nextAccountId);

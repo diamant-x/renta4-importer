@@ -2,15 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   applyFundDecision,
   decisionIsValid,
-  fundDecisionForSearchResult,
+  existingFundDecisionForIsin,
   fundNames,
-  fundSearchCandidates,
   groupHasResolvedFunds,
   isValidIsin,
-  mergeFundSymbolMappings,
-  savedFundDecisionForSearchResults,
   sharedDecisionNames,
-  uniqueCurrencyFundSearchResult,
 } from '../src/fund-resolution';
 import { selectValidatedActivities } from '../src/import-selection';
 import {
@@ -132,8 +128,13 @@ describe('fund identity decisions', () => {
     expect(isValidIsin(' ie00b4l5y983 ')).toBe(true);
     expect(isValidIsin('IE00B4L5Y984')).toBe(false);
     expect(isValidIsin('123456789012')).toBe(false);
-    expect(decisionIsValid({ kind: 'symbol', symbol: '  ' })).toBe(false);
-    expect(decisionIsValid({ kind: 'asset', assetId: ' ', symbol: 'EX' })).toBe(false);
+    expect(decisionIsValid({ kind: 'isin', isin: '  ' })).toBe(false);
+    expect(decisionIsValid({
+      kind: 'asset',
+      assetId: ' ',
+      symbol: 'EX',
+      isin: 'IE00B4L5Y983',
+    })).toBe(false);
   });
 
   it('blocks both conversion legs until resolved and leaves cash activities independent', () => {
@@ -151,7 +152,12 @@ describe('fund identity decisions', () => {
   it('uses the ISIN as a manual symbol and an existing asset by opaque ID', () => {
     const decisions = {
       [source.symbolName!]: { kind: 'isin' as const, isin: 'ie00b4l5y983' },
-      [destination.symbolName!]: { kind: 'asset' as const, assetId: 'opaque-asset-id', symbol: 'EX' },
+      [destination.symbolName!]: {
+        kind: 'asset' as const,
+        assetId: 'opaque-asset-id',
+        symbol: 'EX',
+        isin: 'IE00B4L5Y983',
+      },
     };
     expect(groupHasResolvedFunds(conversion, decisions)).toBe(true);
     const out = applyFundDecision(source, decisions);
@@ -169,19 +175,48 @@ describe('fund identity decisions', () => {
     ])).toHaveLength(2);
   });
 
-  it('applies custom symbols to every activity while retaining different fund identities', () => {
-    const decisions = { [source.symbolName!]: { kind: 'symbol' as const, symbol: ' MY-FUND ' } };
-    const activities = [source, { ...source, sourceRecordId: 'another' }]
-      .map((activity) => applyFundDecision(activity, decisions));
-    expect(activities.map((activity) => activity.symbol)).toEqual(['MY-FUND', 'MY-FUND']);
-    expect(activities.map((activity) => activity.sourceRecordId)).toEqual(['source', 'another']);
+  it('applies a corrected ISIN as a manual asset while retaining fund identity metadata', () => {
+    const decisions = {
+      [source.symbolName!]: { kind: 'isin' as const, isin: ' lu0225737302 ' },
+    };
+    const activity = {
+      ...source,
+      currency: 'USD',
+      quoteCcy: 'USD',
+      fundIdentity: {
+        key: source.symbolName!,
+        fundName: source.symbolName!,
+        fundIsin: 'LU0225737302',
+        fundCurrency: 'USD',
+        sourceFormat: 'INTEGRATED_FUND_STATEMENT' as const,
+      },
+    };
+    expect(applyFundDecision(activity, decisions)).toMatchObject({
+      symbol: 'LU0225737302',
+      currency: 'USD',
+      quoteCcy: 'USD',
+      quoteMode: 'MANUAL',
+      instrumentType: 'EQUITY',
+      metadata: {
+        resolvedFund: {
+          name: source.symbolName,
+          isin: 'LU0225737302',
+          currency: 'USD',
+        },
+      },
+    });
   });
 
   it('warns when distinct broker labels were assigned the same identity', () => {
     const decisions = {
       first: { kind: 'isin' as const, isin: 'IE00B4L5Y983' },
-      second: { kind: 'symbol' as const, symbol: 'ie00b4l5y983' },
-      third: { kind: 'asset' as const, assetId: 'other', symbol: 'x' },
+      second: { kind: 'isin' as const, isin: 'ie00b4l5y983' },
+      third: {
+        kind: 'asset' as const,
+        assetId: 'other',
+        symbol: 'x',
+        isin: 'IE00B4L5Y983',
+      },
     };
     expect(sharedDecisionNames('first', decisions)).toEqual(['second']);
     expect(sharedDecisionNames('third', decisions)).toEqual([]);
@@ -252,6 +287,7 @@ describe('fund identity decisions', () => {
         kind: 'asset',
         assetId: 'existing-usd-asset',
         symbol: 'EXISTING',
+        isin: 'LU0225737302',
       },
     });
     expect(existing).toMatchObject({
@@ -261,128 +297,34 @@ describe('fund identity decisions', () => {
     expect(existing.quoteMode).toBeUndefined();
   });
 
-  it('preserves Wealthfolio provider metadata for a selected market result', () => {
+  it('reuses only a unique exact existing Wealthfolio asset for an ISIN', () => {
     const result = {
-      ...searchResult('FUND-X', 'EUR'),
-      canonicalSymbol: 'FUND-X',
-      canonicalExchangeMic: 'XLON',
-      providerId: 'yahoo',
-      providerSymbol: 'FUND-X.L',
-    };
-    const decision = fundDecisionForSearchResult(result);
-    expect(decision).toMatchObject({
-      kind: 'market',
-      symbol: 'FUND-X',
-      exchangeMic: 'XLON',
-      providerId: 'yahoo',
-      providerSymbol: 'FUND-X.L',
-    });
-    expect(applyFundDecision(source, {
-      [source.symbolName!]: decision,
-    })).toMatchObject({
-      symbol: 'FUND-X',
-      quoteMode: 'MARKET',
-      exchangeMic: 'XLON',
-      providerId: 'yahoo',
-      providerSymbol: 'FUND-X.L',
-    });
-  });
-
-  it('prefers same-currency Wealthfolio results and ignores an unchanged ISIN result', () => {
-    const results = [
-      searchResult('FUND-USD', 'USD', 99),
-      searchResult('IE00B4L5Y983', 'EUR', 100),
-      searchResult('FUND-EUR', 'EUR', 80),
-    ];
-    expect(fundSearchCandidates(results, 'IE00B4L5Y983', 'EUR').map(
-      (result) => result.symbol,
-    )).toEqual(['FUND-EUR', 'FUND-USD']);
-    expect(uniqueCurrencyFundSearchResult(
-      results,
-      'IE00B4L5Y983',
-      'EUR',
-    )?.symbol).toBe('FUND-EUR');
-    expect(uniqueCurrencyFundSearchResult(
-      [
-        searchResult('FUND-A', 'EUR'),
-        searchResult('FUND-B', 'EUR'),
-      ],
-      'IE00B4L5Y983',
-      'EUR',
-    )).toBeUndefined();
-  });
-
-  it('uses an existing Wealthfolio asset by opaque ID', () => {
-    const result = {
-      ...searchResult('FUND-EUR', 'EUR'),
+      ...searchResult('IE00B4L5Y983', 'EUR'),
       isExisting: true,
       existingAssetId: 'wealthfolio-asset',
     };
-    expect(fundDecisionForSearchResult(result)).toEqual({
+    expect(existingFundDecisionForIsin([result], ' ie00b4l5y983 ')).toEqual({
       kind: 'asset',
       assetId: 'wealthfolio-asset',
-      symbol: 'FUND-EUR',
+      symbol: 'IE00B4L5Y983',
+      isin: 'IE00B4L5Y983',
     });
-  });
-
-  it('merges only current source ISIN mappings and preserves unrelated accounts mapping data', () => {
-    const identities = [
-      {
-        key: 'mapped',
-        fundName: 'Mapped Fund',
-        fundIsin: 'IE00B4L5Y983',
-        fundCurrency: 'EUR',
-        sourceFormat: 'INTEGRATED_FUND_STATEMENT' as const,
-      },
-      {
-        key: 'fallback',
-        fundName: 'Custom Fund',
-        fundIsin: 'IE00B3RBWM25',
-        fundCurrency: 'EUR',
-        sourceFormat: 'INTEGRATED_FUND_STATEMENT' as const,
-      },
-    ];
-    expect(mergeFundSymbolMappings(
-      {
-        IE00B4L5Y983: 'OLD',
-        IE00B3RBWM25: 'STALE',
-        OTHER: 'KEEP',
-      },
-      identities,
-      {
-        mapped: { kind: 'market', symbol: 'FUND-EUR' },
-        fallback: { kind: 'isin', isin: 'IE00B3RBWM25' },
-      },
-    )).toEqual({
-      IE00B4L5Y983: 'FUND-EUR',
-      OTHER: 'KEEP',
-    });
-  });
-
-  it('recovers a saved existing-asset mapping when Wealthfolio resolves its symbol uniquely', () => {
-    const existing = {
-      ...searchResult('FUND-EUR', 'EUR'),
-      isExisting: true,
-      existingAssetId: 'existing-fund',
-    };
-    expect(savedFundDecisionForSearchResults(
-      [existing, searchResult('FUND-EUR', 'USD')],
-      'FUND-EUR',
-      'EUR',
-    )).toEqual({
-      kind: 'asset',
-      assetId: 'existing-fund',
-      symbol: 'FUND-EUR',
-    });
-    expect(savedFundDecisionForSearchResults(
-      [searchResult('FUND-EUR', 'EUR'), searchResult('FUND-EUR', 'USD')],
-      'FUND-EUR',
-      'EUR',
-    )).toEqual(expect.objectContaining({
-      kind: 'market',
-      symbol: 'FUND-EUR',
-      quoteCcy: 'EUR',
-    }));
+    expect(existingFundDecisionForIsin(
+      [{
+        ...searchResult('FUND-EUR', 'EUR'),
+        isExisting: true,
+        existingAssetId: 'provider-name-only',
+      }],
+      'IE00B4L5Y983',
+    )).toBeUndefined();
+    expect(existingFundDecisionForIsin(
+      [{
+        ...searchResult('IE00B4L5Y983', 'EUR'),
+        isExisting: false,
+        existingAssetId: 'provider-only',
+      }],
+      'IE00B4L5Y983',
+    )).toBeUndefined();
   });
 });
 

@@ -18,16 +18,14 @@
       "category": "activities",
       "functions": [
         "checkImport",
-        "import",
-        "getImportMapping",
-        "saveImportMapping"
+        "import"
       ],
-      "purpose": "Remember fund mappings per account, preview duplicates, and import approved activities."
+      "purpose": "Preview duplicates and import approved activities."
     },
     {
       "category": "market-data",
       "functions": ["searchTicker"],
-      "purpose": "Resolve source ISINs with Wealthfolio's configured market-data provider."
+      "purpose": "Look up exact ISIN matches to reuse existing Wealthfolio assets."
     }
   ],
   "contributes": {
