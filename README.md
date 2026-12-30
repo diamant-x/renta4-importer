@@ -28,6 +28,7 @@ The addon computes operations, statement cash, transfer, and combined statement 
 - A fund transfer first requires one exact incoming anchor: transfer-in classification, destination fund, arrival date, and reported destination amount. Eligible outgoing operations are then assigned globally one-to-one for the same source fund within the preceding seven calendar days. The deterministic augmenting-path assignment can reassign an earlier candidate when needed, repeated rows remain distinct, and source-amount differences are review evidence/tie-breakers rather than rejection criteria. Tie-breaking uses date distance, amount difference, and source/transfer row references.
 - Wealthfolio requires both conversion legs to use the same account and date. Each matched transfer therefore creates two `ADJUSTMENT` rows (`CONVERSION_OUT` and `CONVERSION_IN`) on the destination/arrival date, sharing a `sourceGroupId`, currency, and zero fees/taxes. No unit price or cash amount is generated. The original source and destination dates, operation labels, amounts, quantities, rows, amount difference, and matching confidence remain in addon metadata and the review table.
 - Conversion legs must also have the same fund quote currency. A cross-currency transfer, including USD→EUR, remains a non-importable review candidate with an explicit explanation. It is never silently accepted as a Wealthfolio conversion and is never rewritten as BUY+SELL cash flow.
+- On the fund-mapping step, each foreign-currency fund has an opt-in (off by default) **Record in EUR** checkbox. It restates that fund's purchases, sales and switches with the broker-reported EUR amounts (unit price = EUR amount / units, FX 1), keeping the original values in metadata and activity notes, so a USD→EUR switch imports as EUR→EUR. Currency gains are then not shown separately. Avoid it if Wealthfolio already holds the fund in its original currency.
 - Unmatched or ambiguous transfer operations remain review-only and are never reclassified as cash BUY/SELL trades. Conversion pairs are all-or-nothing: duplicate or invalid validation of either leg prevents both legs from being imported.
 - Complete operation trades not uniquely matched to a cash movement or transfer remain available as Wealthfolio drafts for correction. Statement-only fund purchase/sale movements that lack a unique operation record are review-only; they are never converted into placeholder trades.
 - Fund cash aliases are canonicalized for Unicode, case, whitespace, smart/straight quotes, incidental punctuation, and parenthesized three-letter currency markers anywhere in the display name. Share-class and distribution tokens remain significant.
@@ -91,6 +92,16 @@ npm test -- tests/real-workbooks.test.ts
 The integrated-only regression asserts the expected operation/identity/valuation counts but does not require transfer or cash matching without a statement from the same period.
 
 When testing the 2021 integrated and same-period statement pair, the combined opt-in regression asserts 108 one-to-one purchase matches and keeps the three incomplete 31 December outgoing legs as non-importable boundary reviews.
+
+### Multi-year imports and fund switches across a year end
+
+Renta 4 exports one year at a time, so a fund switch dated around 31 December has its outgoing leg in one year's report and its incoming leg in the next. Select every operations workbook and every statement workbook in the first screen (multiple files are accepted) and they are merged chronologically, overlapping rows are skipped, and the switch legs are paired in a single run. Wealthfolio requires both conversion legs on one day, so both are posted on the arrival (statement transfer) date; each conversion's note records the fund names, units and both real broker dates. Legs at the very start or end of the merged range stay review-only; add the adjacent year's files to complete them.
+
+To list the conversions per year jump from a folder of exports without sharing them (file names must contain `FndIntegrados` / `Patrimonio`):
+
+```bash
+R4_REPORT_DIR=/path/to/exports npm test -- tests/year-jumps.test.ts
+```
 
 Tests generate synthetic, anonymized workbooks. Never add broker exports, account-holder information, account codes, real balances, fund holdings, or transaction rows to the repository.
 

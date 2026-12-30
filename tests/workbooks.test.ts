@@ -1,8 +1,10 @@
 import * as XLSX from '@e965/xlsx';
 import { describe, expect, it } from 'vitest';
+import { mapToActivities } from '../src/parser/mapper';
 import {
   parseOperationsWorkbook,
   parseRenta4Workbooks,
+  parseRenta4WorkbookSet,
 } from '../src/parser/workbooks';
 
 function workbookBytes(
@@ -337,5 +339,100 @@ describe('Renta 4 workbook parsing', () => {
         category: 'Partial report-period overlap',
       }),
     );
+  });
+
+  describe('multi-year report sets', () => {
+    const header = ['FECHA', 'CONCEPTO', 'PARTIS', 'VALOR PARTI.', 'IMP. BRUTO', 'COMIS. FONDOS', 'RETENCIÓN', 'EFECT. DIVISA', 'EFECT. EUR'];
+
+    function yearOperations(
+      period: string,
+      fundName: string,
+      isin: string,
+      row: [string, string, number],
+    ): ArrayBuffer {
+      return workbookBytes([
+        [
+          'Operaciones',
+          [
+            ['EXTRACTOS DE FONDOS INTEGRADOS'],
+            [period],
+            [],
+            header,
+            ['MANAGER ALPHA'],
+            [fundName, 'EUR', isin],
+            [],
+            header,
+            [row[0], row[1], row[2], 10, 100, 0, 0, 100, 100],
+          ],
+        ],
+      ]);
+    }
+
+    function yearStatement(
+      transfers: unknown[][],
+      cash: unknown[][],
+    ): ArrayBuffer {
+      return workbookBytes([
+        [
+          'Saldo en Divisa',
+          [['Datos en Euros'], ['FECHA', 'CONCEPTO', 'MOVIMIENTOS', 'SALDO'], ...cash],
+        ],
+        [
+          'Trasp. Fondos',
+          [['FECHA', 'FONDO DESTINO', 'FONDO ORIGEN', 'IMPORTE'], ...transfers],
+        ],
+      ]);
+    }
+
+    const out2022 = () =>
+      yearOperations('Periodo 01/01/2022 - 31/12/2022', 'FUND ALPHA', 'IE00B4L5Y983', [
+        '29/12/2022',
+        'T. SALIDA (I) TOTAL',
+        10,
+      ]);
+    const in2023 = () =>
+      yearOperations('Periodo 01/01/2023 - 31/12/2023', 'FUND BETA', 'LU0225737302', [
+        '03/01/2023',
+        'T. ENTRADA (I) NUEVA',
+        10,
+      ]);
+    const stmt2022 = () =>
+      yearStatement([], [['20/12/2022', 'TRANSF. RECIBIDA', 100, 100]]);
+    const stmt2023 = () =>
+      yearStatement(
+        [['03/01/2023', 'FUND BETA', 'FUND ALPHA (EUR)', 100]],
+        [['10/01/2023', 'TRANSF. RECIBIDA', 5, 105]],
+      );
+
+    it('pairs a switch whose legs fall in different years and notes both dates', () => {
+      const single = mapToActivities(
+        parseRenta4WorkbookSet([out2022()], [stmt2022()]),
+      );
+      expect(single.diagnostics.mapper.conversionMatches).toBe(0);
+
+      const merged = mapToActivities(
+        parseRenta4WorkbookSet([out2022(), in2023()], [stmt2022(), stmt2023()]),
+      );
+      expect(merged.diagnostics.mapper.conversionMatches).toBe(1);
+      expect(merged.diagnostics.parser.mergedFiles).toBe(4);
+      const conversion = merged.groups.find(
+        (group) => group.category === 'Fund conversion',
+      );
+      expect(conversion?.activities.map((row) => row.date)).toEqual([
+        '2023-01-03',
+        '2023-01-03',
+      ]);
+      expect(conversion?.activities[0]?.comment).toContain('out 2022-12-29');
+      expect(conversion?.activities[0]?.comment).toContain('in 2023-01-03');
+    });
+
+    it('skips rows repeated by overlapping files', () => {
+      const parsed = parseRenta4WorkbookSet(
+        [out2022(), out2022()],
+        [stmt2022(), stmt2022()],
+      );
+      expect(parsed.operations).toHaveLength(1);
+      expect(parsed.parserDiagnostics.duplicateRowsSkipped).toBeGreaterThan(0);
+    });
   });
 });

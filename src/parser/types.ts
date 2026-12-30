@@ -69,6 +69,8 @@ export interface ParserDiagnostics {
   valuationsIgnored?: number;
   nativeCurrencies?: string[];
   nonEurOperations?: number;
+  mergedFiles?: number;
+  duplicateRowsSkipped?: number;
 }
 
 export interface MapperDiagnostics {
@@ -159,6 +161,13 @@ export interface OperationRow {
   rowNumber: number;
   sourceRowNumber?: number;
   canonicalFingerprint?: string;
+  /** Set when a foreign-currency operation is recorded in EUR. */
+  originalCurrency?: {
+    currency: string;
+    amount: number;
+    unitPrice?: number;
+    fxRate?: number;
+  };
 }
 
 export type OperationKind =
@@ -191,6 +200,14 @@ export interface WorkbookIssue {
   category: string;
   summary: string;
   amount?: number;
+}
+
+export interface ParsedWorkbooks {
+  operations: OperationRow[];
+  cashMovements: CashMovement[];
+  transfers: FundTransfer[];
+  issues: WorkbookIssue[];
+  parserDiagnostics?: ParserDiagnostics;
 }
 
 export interface TransferMetadata {

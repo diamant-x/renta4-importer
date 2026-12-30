@@ -951,12 +951,92 @@ export function parseStatementWorkbook(buffer: ArrayBuffer): {
   return { cashMovements, transfers, issues };
 }
 
+function dedupeByKey<T extends { key: string }>(
+  groups: T[][],
+): { rows: T[]; skipped: number } {
+  const seen = new Set<string>();
+  const rows: T[] = [];
+  let skipped = 0;
+  for (const group of groups) {
+    const groupKeys = new Set(group.map((row) => row.key));
+    for (const row of group) {
+      if (seen.has(row.key)) {
+        skipped += 1;
+        continue;
+      }
+      rows.push(row);
+    }
+    for (const key of groupKeys) seen.add(key);
+  }
+  return { rows, skipped };
+}
+
 export function parseRenta4Workbooks(
   operationsBuffer: ArrayBuffer,
   statementBuffer: ArrayBuffer,
 ) {
-  const statement = parseStatementWorkbook(statementBuffer);
-  const operations = parseOperationsWorkbook(operationsBuffer, true);
+  return parseRenta4WorkbookSet([operationsBuffer], [statementBuffer]);
+}
+
+// Merges several same-account reports (e.g. one per year) so fund switches whose
+// legs fall on either side of a year boundary can be paired in a single run.
+// Row keys are content hashes that include the date, so a row repeated by
+// overlapping files is dropped, while repeated rows inside one file are kept.
+export function parseRenta4WorkbookSet(
+  operationsBuffers: ArrayBuffer[],
+  statementBuffers: ArrayBuffer[],
+) {
+  if (operationsBuffers.length === 0 || statementBuffers.length === 0) {
+    throw new Error('At least one operations file and one statement file are required.');
+  }
+  const multiple = operationsBuffers.length + statementBuffers.length > 2;
+  const statements = statementBuffers.map((buffer) =>
+    parseStatementWorkbook(buffer),
+  );
+  const parsedOperations = operationsBuffers.map((buffer) =>
+    parseOperationsWorkbook(buffer, true),
+  );
+  const mergedOperations = dedupeByKey(
+    parsedOperations.map((result) => result.operations),
+  );
+  const mergedCash = dedupeByKey(statements.map((result) => result.cashMovements));
+  const mergedTransfers = dedupeByKey(statements.map((result) => result.transfers));
+  const identities = new Map<string, FundIdentity>();
+  for (const result of parsedOperations) {
+    for (const identity of result.fundIdentities) {
+      if (!identities.has(identity.key)) identities.set(identity.key, identity);
+    }
+  }
+  const prefixIssues = (issues: WorkbookIssue[], label: string, index: number) =>
+    multiple
+      ? issues.map((issue) => ({ ...issue, key: `${label}${index + 1}:${issue.key}` }))
+      : issues;
+  const operations = {
+    operations: mergedOperations.rows,
+    issues: parsedOperations.flatMap((result, index) =>
+      prefixIssues(result.issues, 'ops', index),
+    ),
+    sourceFormat: parsedOperations.some(
+      (result) => result.sourceFormat === 'INTEGRATED_FUND_STATEMENT',
+    )
+      ? ('INTEGRATED_FUND_STATEMENT' as const)
+      : parsedOperations[0]!.sourceFormat,
+    detectedManagers: [
+      ...new Set(parsedOperations.flatMap((result) => result.detectedManagers)),
+    ],
+    fundIdentities: [...identities.values()],
+    valuationsIgnored: parsedOperations.reduce(
+      (total, result) => total + result.valuationsIgnored,
+      0,
+    ),
+  };
+  const statement = {
+    cashMovements: mergedCash.rows,
+    transfers: mergedTransfers.rows,
+    issues: statements.flatMap((result, index) =>
+      prefixIssues(result.issues, 'stmt', index),
+    ),
+  };
   const operationsDateRange = dateRange(
     operations.operations.map((operation) => operation.date),
   );
@@ -1060,6 +1140,9 @@ export function parseRenta4Workbooks(
           .filter(Boolean),
       ),
     ].sort(),
+    mergedFiles: operationsBuffers.length + statementBuffers.length,
+    duplicateRowsSkipped:
+      mergedOperations.skipped + mergedCash.skipped + mergedTransfers.skipped,
     nonEurOperations: operations.operations.filter(
       (operation) =>
         operation.fundCurrency &&

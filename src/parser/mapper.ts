@@ -304,6 +304,7 @@ function tradeActivity(
     isValid: true,
     isDraft,
     sourceRecordId: operation.key,
+    comment: originalCurrencyNote(operation),
     metadata: {
       operation: {
         sourceFormat: operation.sourceFormat ?? 'LEGACY_OPERATIONS',
@@ -319,6 +320,7 @@ function tradeActivity(
         grossAccountAmount:
           operation.grossAccountAmount ?? operation.grossAmount,
         fxRate: operation.fxRate,
+        originalCurrency: operation.originalCurrency,
       },
       ...(movement
         ? {
@@ -350,6 +352,7 @@ function conversionActivity(
   date: string,
   sourceGroupId: string,
   metadata: { transfer: TransferMetadata },
+  comment: string,
 ): FundActivityDraft {
   const currency = operation.fundCurrency ?? 'EUR';
   return {
@@ -370,8 +373,34 @@ function conversionActivity(
     isValid: true,
     isDraft: false,
     sourceRecordId: operation.key,
-    metadata,
+    comment,
+    metadata: {
+      ...metadata,
+      originalCurrency: operation.originalCurrency,
+    },
   };
+}
+
+function conversionNote(
+  source: OperationRow,
+  destination: OperationRow,
+  postedDate: string,
+): string {
+  const note = [
+    `Fund switch ${source.fundName} (${source.quantity} units, out ${source.date}) → ` +
+      `${destination.fundName} (${destination.quantity} units, in ${destination.date}).`,
+    originalCurrencyNote(source),
+    originalCurrencyNote(destination),
+  ].filter(Boolean).join(' ');
+  return source.date === destination.date && destination.date === postedDate
+    ? note
+    : `${note} Posted on ${postedDate}; Wealthfolio requires both legs on one day.`;
+}
+
+function originalCurrencyNote(operation: OperationRow): string | undefined {
+  const original = operation.originalCurrency;
+  if (!original) return undefined;
+  return `${operation.fundName} recorded in EUR; original amount ${original.amount} ${original.currency}.`;
 }
 
 function isEligibleTransferOperation(operation: OperationRow): boolean {
@@ -984,6 +1013,11 @@ export function mapToActivities(input: {
       continue;
     }
     const metadata = { transfer: transferMetadata };
+    const note = conversionNote(
+      candidate.source,
+      candidate.destination,
+      transfer.date,
+    );
     groups.push(
       makeGroup(
         groupId,
@@ -997,6 +1031,7 @@ export function mapToActivities(input: {
             transfer.date,
             groupId,
             metadata,
+            note,
           ),
           conversionActivity(
             candidate.destination,
@@ -1004,6 +1039,7 @@ export function mapToActivities(input: {
             transfer.date,
             groupId,
             metadata,
+            note,
           ),
         ],
         {

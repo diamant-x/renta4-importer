@@ -28,9 +28,14 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import type { DragEvent } from 'react';
 import { buildInfo } from '../build-info';
+import { canRecordInEur, recordFundsInEur } from '../parser/eur-restatement';
 import { mapToActivities } from '../parser/mapper';
-import { parseRenta4Workbooks } from '../parser/workbooks';
-import type { MappingResult, ReviewGroup } from '../parser/types';
+import { parseRenta4WorkbookSet } from '../parser/workbooks';
+import type {
+  MappingResult,
+  ParsedWorkbooks,
+  ReviewGroup,
+} from '../parser/types';
 import type { FundIdentity } from '../parser/types';
 import {
   applyFundDecision,
@@ -105,6 +110,8 @@ function DiagnosticsPanel({ mapping }: { mapping?: MappingResult }) {
         ['Cash sells', mapping.diagnostics.parser.cashSells],
         ['Cash movements', mapping.diagnostics.parser.cashMovements],
         ['Statement transfers', mapping.diagnostics.parser.statementTransfers],
+        ['Workbooks merged', mapping.diagnostics.parser.mergedFiles ?? 2],
+        ['Overlapping rows skipped', mapping.diagnostics.parser.duplicateRowsSkipped ?? 0],
         [
           'Managers',
           mapping.diagnostics.parser.detectedManagers?.join(', ') || '—',
@@ -310,9 +317,11 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   const [stage, setStage] = useState<Stage>('idle');
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [accountId, setAccountId] = useState('');
-  const [operationsFile, setOperationsFile] = useState<File | null>(null);
-  const [statementFile, setStatementFile] = useState<File | null>(null);
+  const [operationsFiles, setOperationsFiles] = useState<File[]>([]);
+  const [statementFiles, setStatementFiles] = useState<File[]>([]);
   const [mapping, setMapping] = useState<MappingResult | null>(null);
+  const [parsedWorkbooks, setParsedWorkbooks] = useState<ParsedWorkbooks | null>(null);
+  const [eurFunds, setEurFunds] = useState<Set<string>>(new Set());
   const [funds, setFunds] = useState<FundIdentity[]>([]);
   const [fundDecisions, setFundDecisions] = useState<FundDecisions>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -375,15 +384,18 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     setResultMessage(null);
   };
 
-  const handleFiles = (which: 'operations' | 'statement', file: File | null) => {
-    if (file && !isExcelFile(file)) {
-      setError('Choose an Excel workbook with an .xls or .xlsx extension.');
+  const handleFiles = (which: 'operations' | 'statement', fileList: File[]) => {
+    if (fileList.some((file) => !isExcelFile(file))) {
+      setError('Choose Excel workbooks with an .xls or .xlsx extension.');
       return;
     }
-    if (which === 'operations') setOperationsFile(file);
-    else setStatementFile(file);
+    const files = [...fileList].sort((left, right) => left.name.localeCompare(right.name));
+    if (which === 'operations') setOperationsFiles(files);
+    else setStatementFiles(files);
     setError(null);
     setMapping(null);
+    setParsedWorkbooks(null);
+    setEurFunds(new Set());
     setFunds([]);
     setFundDecisions({});
     setValidated(null);
@@ -397,12 +409,32 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
   ) => {
     event.preventDefault();
     setDragging(null);
-    handleFiles(which, event.dataTransfer.files?.[0] ?? null);
+    handleFiles(which, Array.from(event.dataTransfer.files ?? []));
+  };
+
+  const applyMapping = (next: MappingResult) => {
+    setMapping(next);
+    setSelected(
+      new Set(
+        next.groups.filter((group) => group.importable && !group.isDraft).map((group) => group.id),
+      ),
+    );
+    setValidated(null);
+  };
+
+  const toggleEurFund = (fundKey: string, checked: boolean) => {
+    if (!parsedWorkbooks) return;
+    const next = new Set(eurFunds);
+    if (checked) next.add(fundKey);
+    else next.delete(fundKey);
+    setEurFunds(next);
+    applyMapping(mapToActivities(recordFundsInEur(parsedWorkbooks, next)));
+    setResultMessage(null);
   };
 
   const parseFiles = async () => {
-    if (!operationsFile || !statementFile) {
-      setError('Select both Renta 4 workbooks to continue.');
+    if (operationsFiles.length === 0 || statementFiles.length === 0) {
+      setError('Select at least one operations and one statement workbook to continue.');
       return;
     }
     if (mapping) {
@@ -414,12 +446,12 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
     setError(null);
     setResultMessage(null);
     try {
-      const parsed = parseRenta4Workbooks(
-        await operationsFile.arrayBuffer(),
-        await statementFile.arrayBuffer(),
+      const parsed = parseRenta4WorkbookSet(
+        await Promise.all(operationsFiles.map((file) => file.arrayBuffer())),
+        await Promise.all(statementFiles.map((file) => file.arrayBuffer())),
       );
-      const next = mapToActivities(parsed);
-      setMapping(next);
+      setParsedWorkbooks(parsed);
+      applyMapping(mapToActivities(parsed));
       const identities = uniqueFundIdentities(parsed.operations);
       setFunds(identities);
       setFundDecisions(
@@ -435,12 +467,6 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             ]),
         ),
       );
-      setSelected(
-        new Set(
-          next.groups.filter((group) => group.importable && !group.isDraft).map((group) => group.id),
-        ),
-      );
-      setValidated(null);
       setStage('funds');
     } catch (parseError) {
       setError(
@@ -567,9 +593,11 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
 
   const reset = () => {
     setStage('idle');
-    setOperationsFile(null);
-    setStatementFile(null);
+    setOperationsFiles([]);
+    setStatementFiles([]);
     setMapping(null);
+    setParsedWorkbooks(null);
+    setEurFunds(new Set());
     setFunds([]);
     setFundDecisions({});
     setSelected(new Set());
@@ -618,7 +646,7 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                       onDrop={(event) => handleDrop('operations', event)}
                     >
                       <Icons.UploadSimple className="h-10 w-10 text-muted-foreground mb-2" />
-                      <strong>Operations workbook</strong>
+                      <strong>Operations workbook(s)</strong>
                       <span>
                         Listado de Operaciones de Fondos de Inversión
                         <br />
@@ -628,12 +656,17 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                       <input
                         type="file"
                         accept=".xls,.xlsx"
+                        multiple
                         disabled={busy}
                         onChange={(event) =>
-                          handleFiles('operations', event.currentTarget.files?.[0] ?? null)
+                          handleFiles('operations', Array.from(event.currentTarget.files ?? []))
                         }
                       />
-                      <small>{operationsFile?.name ?? 'Drop or choose .xls / .xlsx'}</small>
+                      <small>
+                        {operationsFiles.length > 0
+                          ? operationsFiles.map((file) => file.name).join(', ')
+                          : 'Drop or choose .xls / .xlsx (several years allowed)'}
+                      </small>
                     </label>
                     <label
                       className={`r4-file ${dragging === 'statement' ? 'r4-file-dragging' : ''}`}
@@ -646,22 +679,27 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
                       onDrop={(event) => handleDrop('statement', event)}
                     >
                       <Icons.UploadSimple className="h-10 w-10 text-muted-foreground mb-2" />
-                      <strong>Statement workbook</strong>
-                      <span>Same-period Extracto de Patrimonio</span>
+                      <strong>Statement workbook(s)</strong>
+                      <span>Same-period Extracto de Patrimonio<br />Select every year to pair switches across year ends</span>
                       <input
                         type="file"
                         accept=".xls,.xlsx"
+                        multiple
                         disabled={busy}
                         onChange={(event) =>
-                          handleFiles('statement', event.currentTarget.files?.[0] ?? null)
+                          handleFiles('statement', Array.from(event.currentTarget.files ?? []))
                         }
                       />
-                      <small>{statementFile?.name ?? 'Drop or choose .xls / .xlsx'}</small>
+                      <small>
+                        {statementFiles.length > 0
+                          ? statementFiles.map((file) => file.name).join(', ')
+                          : 'Drop or choose .xls / .xlsx (several years allowed)'}
+                      </small>
                     </label>
                   </div>
                   <Button
                     onClick={parseFiles}
-                    disabled={busy || !operationsFile || !statementFile}
+                    disabled={busy || operationsFiles.length === 0 || statementFiles.length === 0}
                   >
                     {busy ? 'Working…' : 'Continue'}
                   </Button>
@@ -723,6 +761,33 @@ export function ImporterPage({ ctx }: ImporterPageProps) {
             )}
             <PartialPeriodWarning mapping={mapping} />
             <DiagnosticsPanel mapping={mapping} />
+            {funds.some(canRecordInEur) && (
+              <Card className="mb-4">
+                <CardHeader>
+                  <CardTitle>Record foreign-currency funds in EUR</CardTitle>
+                  <CardDescription>
+                    Wealthfolio cannot convert between currencies. Selecting a fund records its
+                    purchases, sales and switches with the EUR amounts reported by Renta 4, so
+                    currency gains are no longer shown separately. If Wealthfolio already holds
+                    the fund in its original currency, this import may be rejected or mismatched.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {funds.filter(canRecordInEur).map((fund) => (
+                    <label key={fund.key} className="block">
+                      <input
+                        type="checkbox"
+                        checked={eurFunds.has(fund.key)}
+                        onChange={(event) =>
+                          toggleEurFund(fund.key, event.currentTarget.checked)
+                        }
+                      />{' '}
+                      Record {fund.fundName} ({fund.fundIsin ?? 'no ISIN'}, {fund.fundCurrency}) in EUR
+                    </label>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
             <FundResolution
               ctx={ctx}
               identities={funds}
