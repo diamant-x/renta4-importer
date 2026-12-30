@@ -1,4 +1,4 @@
-import type { SymbolSearchResult } from '@wealthfolio/addon-sdk';
+import type { ActivityDetails } from '@wealthfolio/addon-sdk';
 import type {
   ActivityDraft,
   ReviewGroup,
@@ -36,30 +36,24 @@ export function decisionIsValid(decision: FundDecision | undefined): boolean {
 }
 
 export function existingFundDecisionForIsin(
-  results: SymbolSearchResult[],
+  activities: Pick<ActivityDetails, 'assetId' | 'assetSymbol'>[],
   isin: string,
 ): FundDecision | undefined {
   if (!isValidIsin(isin)) return undefined;
   const normalizedIsin = normalizeIsin(isin);
-  const matches = results.filter(
-    (result) =>
-      result.isExisting &&
-      !!result.existingAssetId &&
-      [result.canonicalSymbol, result.symbol]
-        .filter((symbol): symbol is string => !!symbol)
-        .some((symbol) => normalizeIsin(symbol) === normalizedIsin),
-  );
   const assets = new Map(
-    matches.map((result) => [result.existingAssetId!, result]),
+    activities
+      .filter(
+        (activity) =>
+          !!activity.assetId &&
+          !!activity.assetSymbol &&
+          normalizeIsin(activity.assetSymbol) === normalizedIsin,
+      )
+      .map((activity) => [activity.assetId, activity.assetSymbol.trim()]),
   );
   if (assets.size !== 1) return undefined;
-  const [assetId, result] = [...assets.entries()][0]!;
-  return {
-    kind: 'asset',
-    assetId,
-    isin: normalizedIsin,
-    symbol: (result.canonicalSymbol ?? result.symbol).trim(),
-  };
+  const [assetId, symbol] = [...assets.entries()][0]!;
+  return { kind: 'asset', assetId, isin: normalizedIsin, symbol };
 }
 
 export function groupHasResolvedFunds(

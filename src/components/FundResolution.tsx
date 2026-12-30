@@ -61,10 +61,14 @@ export function FundResolution({
     ),
   );
   const lookupVersions = useRef<Record<string, number>>({});
-  const lookupTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  // One local snapshot per page visit, shared by every row and ISIN correction.
+  const activitiesRequest = useRef<ReturnType<AddonContext['api']['activities']['getAll']>>(undefined);
 
   const lookupExisting = async (identity: FundIdentity, isinValue: string) => {
     const isin = normalizeIsin(isinValue);
+    // Bumped even for invalid input so a pending lookup cannot overwrite it.
+    const version = (lookupVersions.current[identity.key] ?? 0) + 1;
+    lookupVersions.current[identity.key] = version;
     if (!isValidIsin(isin)) {
       onDecision(identity.key, undefined);
       setRows((current) => ({
@@ -80,8 +84,6 @@ export function FundResolution({
       return;
     }
 
-    const version = (lookupVersions.current[identity.key] ?? 0) + 1;
-    lookupVersions.current[identity.key] = version;
     onDecision(identity.key, { kind: 'isin', isin });
     setRows((current) => ({
       ...current,
@@ -89,11 +91,12 @@ export function FundResolution({
     }));
 
     try {
-      const results = await ctx.api.market.searchTicker(isin);
+      activitiesRequest.current ??= ctx.api.activities.getAll();
+      const activities = await activitiesRequest.current;
       if (
         lookupVersions.current[identity.key] !== version
       ) return;
-      const existing = existingFundDecisionForIsin(results, isin);
+      const existing = existingFundDecisionForIsin(activities, isin);
       if (existing) {
         onDecision(identity.key, existing);
         setRows((current) => ({
@@ -132,6 +135,7 @@ export function FundResolution({
   };
 
   useEffect(() => {
+    activitiesRequest.current = undefined;
     for (const identity of identities) {
       void lookupExisting(identity, identity.fundIsin ?? '');
     }
@@ -140,48 +144,10 @@ export function FundResolution({
         lookupVersions.current[identity.key] =
           (lookupVersions.current[identity.key] ?? 0) + 1;
       }
-      for (const timer of Object.values(lookupTimers.current)) {
-        clearTimeout(timer);
-      }
-      lookupTimers.current = {};
     };
     // Initial lookup should run once per identity set.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx, identities]);
-
-  const handleIsinChange = (identity: FundIdentity, isinValue: string) => {
-    lookupVersions.current[identity.key] =
-      (lookupVersions.current[identity.key] ?? 0) + 1;
-    clearTimeout(lookupTimers.current[identity.key]);
-    setRows((current) => ({
-      ...current,
-      [identity.key]: {
-        isin: isinValue,
-        checking: false,
-        message: isValidIsin(isinValue)
-          ? 'ISIN corrected; checking existing assets…'
-          : isinValue.trim()
-            ? 'Enter a valid 12-character ISIN with a valid check digit.'
-            : 'ISIN is required.',
-      },
-    }));
-    if (!isValidIsin(isinValue)) {
-      onDecision(identity.key, undefined);
-      return;
-    }
-    onDecision(identity.key, undefined);
-    setRows((current) => ({
-      ...current,
-      [identity.key]: {
-        isin: isinValue,
-        checking: true,
-        message: 'ISIN corrected; checking existing assets…',
-      },
-    }));
-    lookupTimers.current[identity.key] = setTimeout(() => {
-      void lookupExisting(identity, isinValue);
-    }, 300);
-  };
 
   const unresolvedCount = identities.filter(
     (identity) => !decisionIsValid(decisions[identity.key]),
@@ -272,7 +238,7 @@ export function FundResolution({
                     className="r4-mapping-search-input"
                     value={row.isin}
                     onChange={(event) =>
-                      handleIsinChange(identity, event.currentTarget.value)
+                      void lookupExisting(identity, event.currentTarget.value)
                     }
                     spellCheck={false}
                   />

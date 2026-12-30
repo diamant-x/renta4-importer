@@ -15,7 +15,6 @@ import {
   uniqueFundIdentities,
 } from '../src/fund-identity';
 import type { ActivityDraft, OperationRow, ReviewGroup } from '../src/parser/types';
-import type { SymbolSearchResult } from '@wealthfolio/addon-sdk';
 
 const source: ActivityDraft = {
   activityType: 'ADJUSTMENT',
@@ -298,50 +297,23 @@ describe('fund identity decisions', () => {
   });
 
   it('reuses only a unique exact existing Wealthfolio asset for an ISIN', () => {
-    const result = {
-      ...searchResult('IE00B4L5Y983', 'EUR'),
-      isExisting: true,
-      existingAssetId: 'wealthfolio-asset',
-    };
-    expect(existingFundDecisionForIsin([result], ' ie00b4l5y983 ')).toEqual({
+    const activity = { assetId: 'wealthfolio-asset', assetSymbol: 'IE00B4L5Y983' };
+    expect(existingFundDecisionForIsin(
+      [activity, activity, { assetId: 'other', assetSymbol: 'FUND-EUR' }],
+      ' ie00b4l5y983 ',
+    )).toEqual({
       kind: 'asset',
       assetId: 'wealthfolio-asset',
       symbol: 'IE00B4L5Y983',
       isin: 'IE00B4L5Y983',
     });
     expect(existingFundDecisionForIsin(
-      [{
-        ...searchResult('FUND-EUR', 'EUR'),
-        isExisting: true,
-        existingAssetId: 'provider-name-only',
-      }],
+      [{ assetId: 'other', assetSymbol: 'FUND-EUR' }],
       'IE00B4L5Y983',
     )).toBeUndefined();
     expect(existingFundDecisionForIsin(
-      [{
-        ...searchResult('IE00B4L5Y983', 'EUR'),
-        isExisting: false,
-        existingAssetId: 'provider-only',
-      }],
+      [activity, { ...activity, assetId: 'second-asset' }],
       'IE00B4L5Y983',
     )).toBeUndefined();
   });
 });
-
-function searchResult(
-  symbol: string,
-  currency: string,
-  score = 1,
-): SymbolSearchResult {
-  return {
-    exchange: 'Exchange',
-    currency,
-    shortName: symbol,
-    quoteType: 'MUTUALFUND',
-    symbol,
-    index: '',
-    score,
-    typeDisplay: 'Fund',
-    longName: `${symbol} Fund`,
-  };
-}
