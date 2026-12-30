@@ -138,8 +138,22 @@ export function operationFundIdentity(operation: OperationRow): FundIdentity {
   };
 }
 
-export function normalizeFundAlias(value: string): string {
-  return normalizeText(value)
+// Cash matching compares every operation with every movement, but fund names
+// repeat heavily, so name results are cached to keep the UI responsive.
+function memoize<T>(compute: (value: string) => T): (value: string) => T {
+  const cache = new Map<string, T>();
+  return (value) => {
+    let result = cache.get(value);
+    if (result === undefined) {
+      result = compute(value);
+      cache.set(value, result);
+    }
+    return result;
+  };
+}
+
+export const normalizeFundAlias = memoize((value: string): string =>
+  normalizeText(value)
     .replace(/[“”"'‘’]/g, '')
     .replace(
       /\(\s*([a-z]{3})\s*\)/gi,
@@ -148,18 +162,17 @@ export function normalizeFundAlias(value: string): string {
     )
     .replace(/[^a-z0-9]+/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
-}
+    .trim());
 
-function comparableFundAliasTokens(value: string): string[] {
-  return [...new Set(
+const comparableFundAliasTokens = memoize((value: string): string[] => [
+  ...new Set(
     normalizeFundAlias(value)
       .split(' ')
       .filter(Boolean)
       .map((token) => FUND_ALIAS_TOKEN_EQUIVALENTS[token] ?? token)
       .filter((token) => !FUND_ALIAS_NOISE_TOKENS.has(token)),
-  )];
-}
+  ),
+]);
 
 function shareClassTokens(tokens: string[]): Set<string> {
   const classes = new Set(
