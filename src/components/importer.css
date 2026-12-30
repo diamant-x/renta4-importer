@@ -633,8 +633,14 @@
   font-size: 0.72rem;
 }
 
-.r4-status-warning {
-  color: hsl(32 95% 35%);
+.r4-status-new {
+  color: hsl(43 96% 42%);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.r4-status-error {
+  color: hsl(0 72% 55%);
   font-size: 0.72rem;
   font-weight: 600;
 }

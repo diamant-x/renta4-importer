@@ -39,6 +39,7 @@ interface FundResolutionProps {
 interface IsinRow {
   isin: string;
   checking: boolean;
+  lookupFailed?: boolean;
   message?: string;
 }
 
@@ -140,6 +141,7 @@ export function FundResolution({
         [identity.key]: {
           isin,
           checking: false,
+          lookupFailed: true,
           message: 'Lookup unavailable; a manual ISIN asset will be used.',
         },
       }));
@@ -271,14 +273,22 @@ export function FundResolution({
                   {row.checking ? (
                     <span className="r4-status-muted">Checking…</span>
                   ) : decisionIsValid(decision) ? (
-                    <span className="r4-status-mapped">
+                    <span
+                      className={
+                        row.lookupFailed
+                          ? 'r4-status-error'
+                          : decision?.kind === 'asset'
+                            ? 'r4-status-mapped'
+                            : 'r4-status-new'
+                      }
+                    >
                       {decisionLabel(decision)}
                       {decision?.kind === 'asset'
                         ? ' · Existing asset reused'
                         : ' · Manual ISIN asset'}
                     </span>
                   ) : (
-                    <span className="r4-status-warning">Needs a valid ISIN</span>
+                    <span className="r4-status-error">Needs a valid ISIN</span>
                   )}
                   {row.message && <small>{row.message}</small>}
                   {sharedNames.length > 0 && (
