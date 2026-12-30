@@ -1,4 +1,4 @@
-import type { ActivityDetails } from '@wealthfolio/addon-sdk';
+import type { ActivityDetails, AddonContext } from '@wealthfolio/addon-sdk';
 import type {
   ActivityDraft,
   ReviewGroup,
@@ -9,6 +9,8 @@ import {
   operationFundIdentity,
 } from './fund-identity';
 export { isValidIsin, normalizeIsin } from './fund-identity';
+
+type ActivitiesAPI = AddonContext['api']['activities'];
 
 export type FundDecision =
   | { kind: 'isin'; isin: string }
@@ -54,6 +56,34 @@ export function existingFundDecisionForIsin(
   if (assets.size !== 1) return undefined;
   const [assetId, symbol] = [...assets.entries()][0]!;
   return { kind: 'asset', assetId, isin: normalizedIsin, symbol };
+}
+
+// checkImport matches a manual equity row against every stored asset, including
+// ones without activities, and skips market-data resolution for it.
+export async function storedAssetDecisionForIsin(
+  checkImport: ActivitiesAPI['checkImport'],
+  isin: string,
+  currency: string,
+  accountId: string,
+): Promise<FundDecision | undefined> {
+  const [row] = await checkImport([{
+    accountId,
+    activityType: 'BUY',
+    date: '2000-01-01',
+    symbol: isin,
+    quantity: 1,
+    unitPrice: 1,
+    amount: 1,
+    currency,
+    quoteCcy: currency,
+    instrumentType: 'EQUITY',
+    quoteMode: 'MANUAL',
+    isDraft: true,
+    isValid: true,
+  }]);
+  return row?.assetId
+    ? { kind: 'asset', assetId: row.assetId, isin, symbol: isin }
+    : undefined;
 }
 
 export function groupHasResolvedFunds(

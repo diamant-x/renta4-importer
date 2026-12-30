@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyFundDecision,
   decisionIsValid,
   existingFundDecisionForIsin,
+  storedAssetDecisionForIsin,
   fundNames,
   groupHasResolvedFunds,
   isValidIsin,
@@ -294,6 +295,23 @@ describe('fund identity decisions', () => {
       assetId: 'existing-usd-asset',
     });
     expect(existing.quoteMode).toBeUndefined();
+  });
+
+  it('finds a stored asset without activities through an offline import check', async () => {
+    const checkImport = vi.fn(async (rows: any[]) =>
+      rows.map((row) => ({ ...row, assetId: 'stored-asset' })));
+    await expect(
+      storedAssetDecisionForIsin(checkImport, 'BE0946564383', 'EUR', 'account'),
+    ).resolves.toMatchObject({ kind: 'asset', assetId: 'stored-asset' });
+    // These fields keep Wealthfolio from resolving the symbol online.
+    expect(checkImport.mock.calls[0]![0][0]).toMatchObject({
+      instrumentType: 'EQUITY',
+      quoteMode: 'MANUAL',
+      quoteCcy: 'EUR',
+    });
+    await expect(
+      storedAssetDecisionForIsin(async (rows) => rows, 'BE0946564383', 'EUR', 'account'),
+    ).resolves.toBeUndefined();
   });
 
   it('reuses only a unique exact existing Wealthfolio asset for an ISIN', () => {

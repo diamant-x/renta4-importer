@@ -19,6 +19,7 @@ import {
   isValidIsin,
   normalizeIsin,
   sharedDecisionNames,
+  storedAssetDecisionForIsin,
 } from '../fund-resolution';
 import type { FundDecision, FundDecisions } from '../fund-resolution';
 import type { FundIdentity } from '../parser/types';
@@ -96,7 +97,18 @@ export function FundResolution({
       if (
         lookupVersions.current[identity.key] !== version
       ) return;
-      const existing = existingFundDecisionForIsin(activities, isin);
+      let existing = existingFundDecisionForIsin(activities, isin);
+      // Asset lookup is global; the account only has to accept a BUY row.
+      const account = accounts.find((item) => item.accountType === 'SECURITIES');
+      if (!existing && account) {
+        existing = await storedAssetDecisionForIsin(
+          ctx.api.activities.checkImport,
+          isin,
+          identity.fundCurrency || 'EUR',
+          account.id,
+        );
+        if (lookupVersions.current[identity.key] !== version) return;
+      }
       if (existing) {
         onDecision(identity.key, existing);
         setRows((current) => ({
