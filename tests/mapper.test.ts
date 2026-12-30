@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { recordFundsInEur } from '../src/parser/eur-restatement';
 import { mapToActivities } from '../src/parser/mapper';
 import type {
   CashMovement,
@@ -1083,6 +1084,50 @@ describe('Renta 4 activity mapping', () => {
         destinationFundCurrency: 'EUR',
       },
     });
+  });
+
+  it('records an opted-in USD fund in EUR so its switch becomes importable', () => {
+    const buy = integratedOperation(
+      'buy', 'US ADVANTAGE "A" ACC', 'LU0225737302', 'USD',
+      'CASH_BUY', '2026-02-02', 10, 11, 110, 100,
+    );
+    const source = integratedOperation(
+      'out', buy.fundName, 'LU0225737302', 'USD',
+      'TRANSFER_OUT', '2026-03-01', 10, 10, 100, 90,
+    );
+    const destination = integratedOperation(
+      'in', 'SAMPLE EUR DESTINATION', 'IE00B4L5Y983', 'EUR',
+      'TRANSFER_IN', '2026-03-03', 4.5, 20, 90, 90,
+    );
+    const parsed = {
+      operations: [buy, source, destination],
+      cashMovements: [
+        cash('purchase', 'purchase', '2026-02-02', -100, buy.fundName),
+      ],
+      transfers: [
+        transfer('switch', source.fundName, destination.fundName, '2026-03-03', 90),
+      ],
+      issues: [],
+    };
+    const result = mapToActivities(
+      recordFundsInEur(parsed, new Set([buy.fundIdentityKey!])),
+    );
+    const activities = result.groups.flatMap((group) => group.activities);
+
+    expect(activities.map((activity) => activity.currency)).toEqual(['EUR', 'EUR', 'EUR']);
+    expect(activities.find((activity) => activity.activityType === 'BUY')).toMatchObject({
+      amount: 100,
+      unitPrice: 10,
+      fxRate: 1,
+      quoteCcy: 'EUR',
+      comment: expect.stringContaining('110 USD'),
+    });
+    expect(activities.find((activity) => activity.subtype === 'CONVERSION_OUT')?.comment)
+      .toContain('100 USD');
+    expect(activities.find((activity) => activity.subtype === 'CONVERSION_OUT')?.metadata)
+      .toMatchObject({ originalCurrency: { currency: 'USD', amount: 100, unitPrice: 10 } });
+    expect(result.diagnostics.mapper.blockedCrossCurrencyConversions).toBe(0);
+    expect(recordFundsInEur(parsed, new Set()).operations).toEqual(parsed.operations);
   });
 
   it('blocks USD to EUR conversions as review-only candidates', () => {
