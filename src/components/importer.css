@@ -232,9 +232,10 @@
   border: 1px solid hsl(var(--border));
   border-radius: 8px;
   margin-top: 12px;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior-x: contain;
-  touch-action: pan-x;
+  touch-action: pan-x pan-y;
   width: 100%;
 }
 
@@ -430,9 +431,10 @@
 .r4-mapping-table-wrap {
   border: 1px solid hsl(var(--border));
   border-radius: 8px;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior-x: contain;
-  touch-action: pan-x;
+  touch-action: pan-x pan-y;
   width: 100%;
 }
 
